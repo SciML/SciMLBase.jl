@@ -1,5 +1,9 @@
 using Test, SciMLBase
 
+struct FallbackProblem <: SciMLBase.AbstractSciMLProblem
+    value::Int
+end
+
 function showtest(x, with_color = true)
     return sprint() do io
         Base.show(IOContext(io, :color => with_color), MIME"text/plain"(), x)
@@ -18,4 +22,15 @@ end
 
     @test !occursin(SciMLBase.TYPE_COLOR, showtest(prob, false))
     @test !occursin(SciMLBase.NO_COLOR, showtest(prob, false))
+end
+
+@testset "Problem display" begin
+    ode = ODEProblem((u, p, t) -> u, 1.0, (0.0, 1.0))
+    linear = LinearProblem(ones(1, 1), [1.0])
+    custom = FallbackProblem(42)
+
+    @test occursin("timespan: (0.0, 1.0)", repr(ode))
+    @test occursin("b: ", sprint(print, linear))
+    @test occursin("(42)", repr(custom))
+    @test occursin("(42)", showtest(custom, false))
 end

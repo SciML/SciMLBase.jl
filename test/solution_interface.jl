@@ -194,6 +194,7 @@ end
     f = ODEFunction((u, p, t) -> -u, analytic = (u0, p, t) -> u0 * exp(-t))
     ode = ODEProblem(f, 1.0, (0.0, 1.0))
     sol = SciMLBase.build_solution(ode, :NoAlgorithm, [ode.tspan[begin]], [ode.u0])
+    @test repr(sol) isa String
     for t in Iterators.drop(range(ode.tspan..., length = 5), 1)
         push!(sol.t, t)
         push!(sol.u, ode.u0)

@@ -27,6 +27,17 @@ end
 
 ### Displays
 
+# Julia's generic text/plain formatter calls two-argument show.
+function Base.show(
+        io::IO,
+        prob::Union{
+            AbstractDEProblem, AbstractEnsembleProblem, AbstractIntegralProblem,
+            AbstractLinearProblem, AbstractNonlinearProblem, AbstractOptimizationProblem,
+        }
+    )
+    return show(io, MIME"text/plain"(), prob)
+end
+
 function Base.summary(io::IO, prob::AbstractDEProblem)
     type_color, no_color = get_colorizers(io)
     print(
@@ -72,7 +83,6 @@ function Base.summary(io::IO, prob::AbstractLinearProblem)
         no_color
     )
 end
-Base.show(io::IO, A::AbstractSciMLProblem) = show(io, MIME"text/plain", A)
 function Base.show(io::IO, mime::MIME"text/plain", A::AbstractLinearProblem)
     summary(io, A)
     println(io)
