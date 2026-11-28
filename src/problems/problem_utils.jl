@@ -27,14 +27,8 @@ end
 
 ### Displays
 
-# Julia's generic text/plain formatter calls two-argument show.
-function Base.show(
-        io::IO,
-        prob::Union{
-            AbstractDEProblem, AbstractEnsembleProblem, AbstractIntegralProblem,
-            AbstractLinearProblem, AbstractNonlinearProblem, AbstractOptimizationProblem,
-        }
-    )
+# Downstream text/plain formatters may call two-argument show.
+function Base.show(io::IO, prob::Union{ODEProblem, LinearProblem})
     return show(io, MIME"text/plain"(), prob)
 end
 
