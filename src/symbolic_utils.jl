@@ -1,62 +1,80 @@
 function getsyms(sol::AbstractSciMLSolution)
-    if has_syms(sol.prob.f)
-        return sol.prob.f.syms
-    else
-        return keys(sol.u[1])
+    syms = variable_symbols(sol)
+    if isempty(syms)
+        syms = keys(sol.u[1])
     end
+    return syms
 end
 
 function getsyms(prob::AbstractSciMLProblem)
-    if has_syms(prob.f)
-        return prob.f.syms
-    else
-        return []
-    end
+    return variable_symbols(prob.f)
 end
 
 function getsyms(sol::AbstractOptimizationSolution)
-    if has_syms(sol)
-        return get_syms(sol)
-    else
-        return keys(sol.u[1])
+    syms = variable_symbols(sol)
+    if isempty(syms)
+        syms = keys(sol.u[1])
     end
+    return syms
 end
 
+"""
+    getindepsym(prob_or_sol_or_integrator)
+
+Return the primary symbolic independent variable for a problem, solution, or
+integrator.
+
+For problems, this queries
+`SymbolicIndexingInterface.independent_variable_symbols` on the problem's
+function and returns the first symbol when one is available. For solutions and
+integrators, the query delegates to the underlying problem. If no symbolic
+independent variable is defined, the result is `nothing`.
+
+Use [`getindepsym_defaultt`](@ref) when caller code needs a plotting or display
+fallback for time-dependent solutions that do not carry symbolic metadata.
+"""
 function getindepsym(prob::AbstractSciMLProblem)
-    if has_indepsym(prob.f)
-        return prob.f.indepsym
-    else
+    syms = independent_variable_symbols(prob.f)
+    if isempty(syms)
         return nothing
+    else
+        return syms[1]
     end
 end
 
 getindepsym(sol::AbstractSciMLSolution) = getindepsym(sol.prob)
 
 function getparamsyms(prob::AbstractSciMLProblem)
-    if has_paramsyms(prob.f)
-        return prob.f.paramsyms
-    else
+    psyms = parameter_symbols(prob.f)
+    if isempty(psyms)
         return nothing
     end
+    return psyms
 end
 
 getparamsyms(sol) = getparamsyms(sol.prob)
 
 function getparamsyms(sol::AbstractOptimizationSolution)
-    if has_paramsyms(sol)
-        return get_paramsyms(sol)
-    else
+    psyms = parameter_symbols(sol)
+    if isempty(psyms)
         return nothing
     end
+    return psyms
 end
 
-# Only for compatibility!
+"""
+    getindepsym_defaultt(sol)
+
+Return the primary symbolic independent variable, falling back to `:t`.
+
+This is a display and plotting helper for code paths that historically assumed a
+time variable is always present. It returns `getindepsym(sol)` when symbolic
+metadata defines an independent variable and `:t` otherwise. Use
+[`getindepsym`](@ref) when `nothing` is the correct representation for "no
+symbolic independent variable".
+"""
 function getindepsym_defaultt(sol)
-    if has_indepsym(sol.prob.f)
-        return sol.prob.f.indepsym
-    else
-        return :t
-    end
+    return something(getindepsym(sol), :t)
 end
 
 function getobserved(prob::AbstractSciMLProblem)
@@ -76,39 +94,3 @@ function getobserved(sol::AbstractOptimizationSolution)
         return DEFAULT_OBSERVED
     end
 end
-
-cleansyms(syms::Nothing) = nothing
-cleansyms(syms::Tuple) = collect(cleansym(sym) for sym in syms)
-cleansyms(syms::Vector{Symbol}) = cleansym.(syms)
-cleansyms(syms::LinearIndices) = nothing
-cleansyms(syms::CartesianIndices) = nothing
-cleansyms(syms::Base.OneTo) = nothing
-
-function cleansym(sym::Symbol)
-    str = String(sym)
-    # MTK generated names
-    rules = ("₊" => ".", "⦗" => "(", "⦘" => ")")
-    for r in rules
-        str = replace(str, r)
-    end
-    return str
-end
-
-function sym_to_index(sym, prob::AbstractSciMLProblem)
-    if has_sys(prob.f) && is_state_sym(prob.f.sys, sym)
-        return state_sym_to_index(prob.f.sys, sym)
-    else
-        return sym_to_index(sym, getsyms(prob))
-    end
-end
-
-function sym_to_index(sym, sol::AbstractSciMLSolution)
-    if has_sys(sol.prob.f) && is_state_sym(sol.prob.f.sys, sym)
-        return state_sym_to_index(sol.prob.f.sys, sym)
-    else
-        return sym_to_index(sym, getsyms(sol))
-    end
-end
-
-sym_to_index(sym, syms) = findfirst(isequal(Symbol(sym)), syms)
-const issymbollike = RecursiveArrayTools.issymbollike
