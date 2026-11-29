@@ -33,9 +33,11 @@ function DataFrame(
             rows = Tables.rows(trajectory)
             component_names = Base.tail(Tables.schema(rows).names)
             for idx in idxs
-                name = idx isa Integer ? component_names[idx] : idx
-                name in component_names || throw(ArgumentError("unknown component: $idx"))
-                values = [Tables.getcolumn(row, name) for row in rows]
+                component = idx isa Integer ? idx : findfirst(isequal(idx), component_names)
+                isnothing(component) && throw(ArgumentError("unknown component: $idx"))
+                name = component_names[component]
+                column = Int(component) + 1
+                values = [Tables.getcolumn(row, column) for row in rows]
                 push!(columns, Symbol("sol ", i, ": ", name) => values)
             end
         end

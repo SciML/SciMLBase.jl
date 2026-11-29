@@ -21,6 +21,14 @@ end
     @test DataFrame(ensemble; idxs = [:x]) == by_index
     @test DataFrame(ensemble; idxs = [2, 1])[!, "sol 1: y"] == [20.0, 22.0]
 
+    timestamp_sys = SymbolCache([:timestamp, :y], Symbol[], :t)
+    timestamp_sol = saved_solution(times, [10.0, 20.0], [11.0, 22.0]; sys = timestamp_sys)
+    timestamp_ensemble = EnsembleSolution([timestamp_sol], 0.0, true)
+    timestamp_frame = DataFrame(timestamp_ensemble; idxs = [1])
+    @test timestamp_frame.timestamp == times
+    @test timestamp_frame[!, "sol 1: timestamp"] == [10.0, 11.0]
+    @test DataFrame(timestamp_ensemble; idxs = [:timestamp]) == timestamp_frame
+
     named = DataFrame(sol, [:first_sample, :second_sample])
     @test named.first_sample == [10.0, 20.0]
     @test named.second_sample == [11.0, 22.0]
