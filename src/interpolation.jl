@@ -347,17 +347,21 @@ end
     return convert(typeof(result), du)
 end
 
+@inline function hermite_node_derivative(Θ, dt, u::AbstractArray, du::AbstractArray)
+    return hermite_node_derivative.(Θ, dt, u, du)
+end
+
 function node_derivative(id, tval, k, idxs, ::Type{Val{D}}; typed_slice = true) where {D}
     id.sensitivitymode && error(SENSITIVITY_INTERP_MESSAGE)
     if D == 1 && (id isa HermiteInterpolation || id isa BasicInterpolation && id.dense)
         u, du, tk = id.u[k], id.du[k], id.t[k]
-        if typed_slice && idxs !== nothing && !(idxs isa Number)
-            out = similar(u, axes(idxs))
-            @views out .= du[idxs]
-            return out
-        end
         dt = oneunit(tk - tk)
         Θ = zero((tval - tk) / dt)
+        if typed_slice && idxs !== nothing && !(idxs isa Number)
+            out = similar(u, axes(idxs))
+            @views @. out = hermite_node_derivative(Θ, dt, u[idxs], du[idxs])
+            return out
+        end
         if idxs === nothing
             return hermite_node_derivative.(Θ, dt, u, du)
         elseif idxs isa Number
@@ -1008,7 +1012,7 @@ end
         T::Type{Val{1}}
     )
     if idxs === nothing
-        out = zeros(eltype(y₀), length(y₀))
+        out = zero(y₀)
     elseif idxs isa Number
         out = zero(eltype(y₀))
     else
@@ -1039,7 +1043,7 @@ end
         T::Type{Val{1}}
     )
     if out === nothing
-        return zeros(eltype(y₀), length(idxs))
+        return interpolant(Θ, id, dt, y₀, y₁, idxs, T)
     else
         @. out = 0
     end

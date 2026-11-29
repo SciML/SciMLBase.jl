@@ -337,17 +337,19 @@ end
             [times[end], 2 * times[end]], [states[end], states[end] + right_slope],
             [right_slope, right_slope]
         )
-        for (side, interval) in ((:left, left_interval), (:right, right_interval))
+        for (side, interval, slope) in (
+                (:left, left_interval, left_slope), (:right, right_interval, right_slope),
+            )
             expected = oop(interval, 1.0, nothing, Val{1}, side)
             result = oop(interp, 1.0, nothing, Val{1}, side)
             batch = only(oop(interp, [1.0], nothing, Val{1}, side).u)
             @test result isa Vector{Float64}
-            @test result == batch == expected
+            @test result == batch == expected == slope
             @test oop(interp, 1.0, 2, Val{1}, side) === expected[2]
             @test interp(nothing, 1.0, 2, Val{1}, nothing, side) === expected[2]
             slice = oop(interp, 1.0, [2, 1], Val{1}, side)
             @test slice isa Vector{Float32}
-            @test slice == oop(interval, 1.0, [2, 1], Val{1}, side)
+            @test slice == oop(interval, 1.0, [2, 1], Val{1}, side) == slope[[2, 1]]
             unbuffered_slice = interp(nothing, 1.0, [2, 1], Val{1}, nothing, side)
             @test unbuffered_slice isa Vector{Float64}
             @test unbuffered_slice == interval(nothing, 1.0, [2, 1], Val{1}, nothing, side)
@@ -361,6 +363,49 @@ end
             @test slopes == [Float32[3, 2], Float32[1, 3], Float32[3, 2]]
             @test oop(interp, 1.0, nothing, Val{1}, side) == expected
             @test oop(interp, 0.5, nothing, Val{1}, side) == [0.5, 3.25]
+        end
+    end
+
+    for make_interp in hermite_types
+        times = [0.0, 1.0, 1.0]
+        states = [[[0.0], [0.0]], [[1.0], [2.0]], [[2.0], [3.0]]]
+        slopes = [[[1.0], [2.0]], [[1.0], [2.0]], [[3.0], [4.0]]]
+        interp = make_interp(times, states, slopes)
+        expected = [[3.0], [4.0]]
+        for result in (
+                oop(interp, 1.0, nothing, Val{1}, :right),
+                only(oop(interp, [1.0], nothing, Val{1}, :right).u),
+                oop(interp, 1.0, [1, 2], Val{1}, :right),
+            )
+            @test result == expected
+            result[1][1] = 9
+            @test slopes[end] == expected
+            @test oop(interp, 1.0, nothing, Val{1}, :right) == expected
+        end
+    end
+end
+
+@testset "Constant derivatives preserve state shape" begin
+    for state in (5.0, [1.0 2.0; 3.0 4.0])
+        for (times, time, side) in (
+                ([0.0], 0.0, :left),
+                ([0.0, 1.0, 1.0], 1.0, :right),
+                ([0.0, 1.0, 1.0], 0.5, :left),
+            )
+            interp = SciMLBase.ConstantInterpolation(times, fill(state, length(times)))
+            expected = zero(state)
+            result = oop(interp, time, nothing, Val{1}, side)
+            @test result isa typeof(expected)
+            @test result == expected
+            @test interp(nothing, time, nothing, Val{1}, nothing, side) == expected
+            @test only(oop(interp, [time], nothing, Val{1}, side).u) == expected
+
+            out = state isa Number ? fill(state) : copy(state)
+            interp(out, time, nothing, Val{1}, nothing, side)
+            @test (state isa Number ? out[] : out) == expected
+            batch_out = [copy(state)]
+            interp(batch_out, [time], nothing, Val{1}, nothing, side)
+            @test only(batch_out) == expected
         end
     end
 end
