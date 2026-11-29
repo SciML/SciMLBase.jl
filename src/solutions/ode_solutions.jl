@@ -276,12 +276,17 @@ function interpolate_symbolic!(
     values = sol(t, deriv, idxs, continuity).u
     axes(v) == axes(values) ||
         throw(DimensionMismatch("The output buffer must have one entry per interpolation time."))
-    if eltype(v) <: AbstractArray && ArrayInterface.ismutable(eltype(v))
-        for i in eachindex(v, values)
-            v[i] .= values[i]
-        end
-    else
+    if eltype(v) <: Number
         v .= values
+    else
+        for i in eachindex(v, values)
+            buffer = isassigned(v, i) ? v[i] : nothing
+            if buffer isa AbstractArray && ArrayInterface.ismutable(buffer)
+                buffer .= values[i]
+            else
+                v[i] = values[i]
+            end
+        end
     end
     return v
 end

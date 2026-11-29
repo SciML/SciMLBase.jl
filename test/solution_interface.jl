@@ -465,11 +465,12 @@ end
         @test buf == initial_jump([0.0]; idxs = :x, continuity).u
     end
 
-    buffers = [zeros(2) for _ in ts]
-    first_buffer = first(buffers)
-    @test sol(buffers, ts; idxs = [:y, :x], continuity = :right) === buffers
-    @test first(buffers) === first_buffer
-    @test buffers == [[2.0, 5.5], [3.0, 5.0], [9.0, 1.5], [3.0, 5.0]]
+    for buffers in ([zeros(2) for _ in ts], Any[zeros(2) for _ in ts])
+        first_buffer = first(buffers)
+        @test sol(buffers, ts; idxs = [:y, :x], continuity = :right) === buffers
+        @test first(buffers) === first_buffer
+        @test buffers == [[2.0, 5.5], [3.0, 5.0], [9.0, 1.5], [3.0, 5.0]]
+    end
 
     scalar_f = ODEFunction((u, p, t) -> nothing; sys = SymbolCache([:x], nothing, :t))
     scalar_prob = ODEProblem(scalar_f, 0.0f0, (0.0, 1.0))
