@@ -6,7 +6,8 @@ using Zygote: gradient
 
 @testset "NonlinearSolution constructor pullback" begin
     f = NonlinearFunction{false}(
-        (u, p) -> u .- p; sys = SymbolCache([:x, :y], [:a, :b]))
+        (u, p) -> u .- p; sys = SymbolCache([:x, :y], [:a, :b])
+    )
     u = [1.5, 2.0]
     prob = NonlinearProblem(f, u, [1.0, 3.0])
     resid = f(u, prob.p)
@@ -15,36 +16,46 @@ using Zygote: gradient
     @testset "Residual loss" begin
         loss(r) = 2 * solution(u, r, prob).resid[1] - 3 * solution(u, r, prob).resid[2]
         h = 1.0e-5
-        reference = [(loss(resid + step) - loss(resid - step)) / (2 * h)
-                     for step in ([h, 0.0], [0.0, h])]
+        reference = [
+            (loss(resid + step) - loss(resid - step)) / (2 * h)
+                for step in ([h, 0.0], [0.0, h])
+        ]
         dr, = gradient(loss, resid)
         @test dr == [2.0, -3.0]
         @test dr ≈ reference
     end
 
     @testset "State indexing and reduction" begin
-        @test (gradient(u, prob) do u, prob
-            solution(u, resid, prob)[:x]
-        end) == ([1.0, 0.0], nothing)
+        @test (
+            gradient(u, prob) do u, prob
+                solution(u, resid, prob)[:x]
+            end
+        ) == ([1.0, 0.0], nothing)
         @test only(gradient(u -> 3 * sum(solution(u, resid, prob)), u)) == [3.0, 3.0]
 
         scalar_f = NonlinearFunction{false}((u, p) -> u - p; sys = SymbolCache([:x], [:a]))
         scalar_prob = NonlinearProblem(scalar_f, 2.0, 1.0)
-        @test (gradient(2.0, scalar_prob) do u, prob
-            solution(u, 0.5, prob)[1]
-        end) == (1.0, nothing)
-        @test (gradient(0.0, 3.0) do left, right
-            sol = SciMLBase.build_solution(
-                scalar_prob, nothing, 2.0, 0.5; left, right)
-            sol.right - sol.left
-        end) == (-1.0, 1.0)
+        @test (
+            gradient(2.0, scalar_prob) do u, prob
+                solution(u, 0.5, prob)[1]
+            end
+        ) == (1.0, nothing)
+        @test (
+            gradient(0.0, 3.0) do left, right
+                sol = SciMLBase.build_solution(
+                    scalar_prob, nothing, 2.0, 0.5; left, right
+                )
+                sol.right - sol.left
+            end
+        ) == (-1.0, 1.0)
     end
 
     @testset "Direct rule" begin
         sol = solution(u, resid, prob)
         rebuilt, back = rrule(
             typeof(sol), u, resid, prob, sol.alg, sol.retcode, sol.original,
-            sol.left, sol.right, sol.stats, sol.trace)
+            sol.left, sol.right, sol.stats, sol.trace
+        )
         @test typeof(rebuilt) === typeof(sol)
 
         du = [4.0, 5.0]
@@ -55,7 +66,8 @@ using Zygote: gradient
         @test back(cotangent) == (NoTangent(), du, dr, dp, metadata...)
         @test back(Thunk(() -> cotangent)) == back(cotangent)
         @test back(ZeroTangent()) == (
-            NoTangent(), ZeroTangent(), ZeroTangent(), ZeroTangent(), metadata...)
+            NoTangent(), ZeroTangent(), ZeroTangent(), ZeroTangent(), metadata...,
+        )
         @test all(entry -> entry isa NoTangent, back(NoTangent()))
         @test back(sol) == (NoTangent(), u, ntuple(_ -> NoTangent(), 9)...)
     end
