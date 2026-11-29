@@ -245,8 +245,7 @@ function ODEProblem(f::AbstractODEFunction, u0, tspan, args...; kwargs...)
 end
 
 # In-place `SplitFunction` evaluation needs a temporary buffer (`_func_cache`).
-# `SplitODEProblem` always allocates it from `u0`; bare `ODEProblem(sf, u0, tspan)`
-# must do the same so `f(du,u,p,t)` does not call `get_tmp(nothing, du)`.
+# Allocate it from a concrete `u0` when the split function has no cache.
 # The buffer must be a copy: `DiffCache(u0)` keeps the passed array itself as the
 # primary buffer, so `f(du,u,p,t)` would evaluate `f1` into `u0`'s memory.
 function ODEProblem(f::SplitFunction, u0, tspan, args...; kwargs...)

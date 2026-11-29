@@ -117,6 +117,46 @@ end
     end
 end
 
+@testset "Remake a SplitFunction without a state" begin
+    f1! = (du, u, p, t) -> (du .= 2 .* u)
+    f2! = (du, u, p, t) -> (du .= u)
+    sf = SplitFunction(f1!, f2!)
+    tspan = (0.0, 0.5)
+
+    for build in (ODEProblem, SplitODEProblem)
+        @testset "$build" begin
+            prob = build(sf, nothing, tspan; save_everystep = false)
+            stateless = remake(prob; tspan = (0.0, 1.0))
+            @test stateless.u0 === nothing
+            @test stateless.f._func_cache === nothing
+
+            u0 = [1, 2]
+            fresh = build(sf, u0, tspan)
+            fresh_du = similar(u0)
+            fresh.f(fresh_du, fresh.u0, fresh.p, first(tspan))
+            remade = remake(prob; u0, save_start = false)
+            replaced_kwargs = remake(prob; u0, kwargs = (; save_start = false))
+            @test !remade.kwargs[:save_everystep]
+            @test !haskey(replaced_kwargs.kwargs, :save_everystep)
+            @test !remade.kwargs[:save_start] && !replaced_kwargs.kwargs[:save_start]
+
+            for newprob in (remade, replaced_kwargs)
+                @test newprob.problem_type === fresh.problem_type
+                du = similar(u0)
+                @test begin
+                    newprob.f(du, newprob.u0, newprob.p, first(tspan))
+                    du == fresh_du == [3, 6]
+                end
+                @test u0 == [1, 2]
+            end
+
+            cache = similar(u0)
+            cached = build(SplitFunction(f1!, f2!; _func_cache = cache), nothing, tspan)
+            @test remake(cached; u0).f._func_cache === cache
+        end
+    end
+end
+
 @testset "`constructorof` tests" begin
     probs = []
 
