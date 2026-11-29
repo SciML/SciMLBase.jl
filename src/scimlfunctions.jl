@@ -5683,10 +5683,14 @@ ODEInputFunction(f::ODEInputFunction; kwargs...) = f
 
 
 function reconstruct_initialization_data(
-        initdata, initprob, update_initprob!, initprobmap, initprobpmap
+        initdata, initprob, update_initprob!, initprobmap, initprobpmap;
+        is_update_oop = Val(false), initializeprob_du0map = nothing
     )
     if initdata === nothing && initprob !== nothing
-        initdata = OverrideInitData(initprob, update_initprob!, initprobmap, initprobpmap)
+        initdata = OverrideInitData(
+            initprob, update_initprob!, initprobmap, initprobpmap;
+            is_update_oop, initializeprob_du0map
+        )
     end
     return initdata
 end
