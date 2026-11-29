@@ -460,10 +460,11 @@ end
 function _evaluate_problem_history(h, deriv::Type{Val{i}}, idxs, args...) where {i}
     # Delay solvers use the plain history method for value queries when it is available.
     if i == 0
-        if idxs === nothing && applicable(h, args...)
-            return h(args...)
-        elseif idxs !== nothing && hasmethod(h, Tuple{map(Core.Typeof, args)...}, (:idxs,))
-            return h(args...; idxs)
+        if idxs === nothing
+            applicable(h, args...) && return h(args...)
+        else
+            argtypes = map(arg -> arg isa Type ? Type{arg} : typeof(arg), args)
+            hasmethod(h, Tuple{argtypes...}, (:idxs,)) && return h(args...; idxs)
         end
     end
     return idxs === nothing ? h(args..., deriv) : h(args..., deriv; idxs)
