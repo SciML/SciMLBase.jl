@@ -418,20 +418,22 @@ function ChainRulesCore.rrule(
         ::Type{S}, u, resid, prob, alg, retcode, original, left, right, stats,
         trace
     ) where {S <: SciMLBase.NonlinearSolution}
+    sol = S(u, resid, prob, alg, retcode, original, left, right, stats, trace)
+    # The endpoint type inferred from left can convert right during construction.
+    project_right = typeof(right) === typeof(sol.right) ? identity : ChainRulesCore.ProjectTo(right)
     function NonlinearSolutionAdjoint(ȳ)
         ȳ = ChainRulesCore.unthunk(ȳ)
         if ȳ isa Union{ChainRulesCore.Tangent, AbstractZero}
             return (
                 NoTangent(), ȳ.u, ȳ.resid, ȳ.prob, ȳ.alg, NoTangent(),
-                ȳ.original, ȳ.left, ȳ.right, ȳ.stats, ȳ.trace,
+                ȳ.original, ȳ.left, project_right(ȳ.right), ȳ.stats, ȳ.trace,
             )
         end
         # The indexing adjoint can carry state cotangents in a solution with primal metadata.
         du = ȳ isa SciMLBase.AbstractNonlinearSolution ? state_values(ȳ) : ȳ
         return (NoTangent(), du, ntuple(_ -> NoTangent(), 9)...)
     end
-    return S(u, resid, prob, alg, retcode, original, left, right, stats, trace),
-        NonlinearSolutionAdjoint
+    return sol, NonlinearSolutionAdjoint
 end
 
 end
