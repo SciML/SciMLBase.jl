@@ -340,18 +340,38 @@ end
     end
 end
 
-function node_derivative(id, k, idxs, ::Type{Val{D}}) where {D}
+@inline function hermite_node_derivative(Θ, dt, u, du)
+    # Use the interval arithmetic for promotion without evaluating a zero-width interval.
+    y, dy = zero(u), zero(du)
+    result = hermite_interpolant(Θ, dt, y, y, dy, dy, nothing, Val{1})
+    return convert(typeof(result), du)
+end
+
+function node_derivative(id, tval, k, idxs, ::Type{Val{D}}; typed_slice = true) where {D}
     id.sensitivitymode && error(SENSITIVITY_INTERP_MESSAGE)
     if D == 1 && (id isa HermiteInterpolation || id isa BasicInterpolation && id.dense)
-        return idxs === nothing ? id.du[k] : id.du[k][idxs]
+        u, du, tk = id.u[k], id.du[k], id.t[k]
+        if typed_slice && idxs !== nothing && !(idxs isa Number)
+            out = similar(u, axes(idxs))
+            @views out .= du[idxs]
+            return out
+        end
+        dt = oneunit(tk - tk)
+        Θ = zero((tval - tk) / dt)
+        if idxs === nothing
+            return hermite_node_derivative.(Θ, dt, u, du)
+        elseif idxs isa Number
+            return hermite_node_derivative(Θ, dt, u[idxs], du[idxs])
+        end
+        return hermite_node_derivative.(Θ, dt, u[idxs], du[idxs])
     elseif D == 1 && id isa ConstantInterpolation
         return interpolant(nothing, id, nothing, id.u[k], id.u[k], idxs, Val{1})
     end
     return node_derivative_error(id.t[k], D)
 end
 
-function node_derivative!(out, id, k, idxs, ::Type{Val{D}}) where {D}
-    out === nothing && return node_derivative(id, k, idxs, Val{D})
+function node_derivative!(out, id, tval, k, idxs, ::Type{Val{D}}) where {D}
+    out === nothing && return node_derivative(id, tval, k, idxs, Val{D}; typed_slice = false)
     id.sensitivitymode && error(SENSITIVITY_INTERP_MESSAGE)
     if D == 1 && (id isa HermiteInterpolation || id isa BasicInterpolation && id.dense)
         return copyto!(out, idxs === nothing ? id.du[k] : view(id.du[k], idxs))
@@ -399,7 +419,7 @@ end
                 vals[j] = u[k][idxs]
             end
         elseif k > 0
-            vals[j] = node_derivative(id, k, idxs, deriv)
+            vals[j] = node_derivative(id, tval, k, idxs, deriv)
         else
             id.sensitivitymode && error(SENSITIVITY_INTERP_MESSAGE)
             dt = t[i] - t[i - 1]
@@ -461,9 +481,9 @@ times t (sorted), with values u and derivatives ks
             end
         elseif k > 0
             if eltype(u) <: Union{AbstractArray, ArrayPartition}
-                node_derivative!(vals[j], id, k, idxs, deriv)
+                node_derivative!(vals[j], id, tval, k, idxs, deriv)
             else
-                vals[j] = node_derivative(id, k, idxs, deriv)
+                vals[j] = node_derivative(id, tval, k, idxs, deriv)
             end
         else
             id.sensitivitymode && error(SENSITIVITY_INTERP_MESSAGE)
@@ -543,7 +563,7 @@ times t (sorted), with values u and derivatives ks
             val = u[k][idxs]
         end
     elseif k > 0
-        val = node_derivative(id, k, idxs, deriv)
+        val = node_derivative(id, tval, k, idxs, deriv)
     else
         id.sensitivitymode && error(SENSITIVITY_INTERP_MESSAGE)
         dt = t[i] - t[i - 1]
@@ -604,7 +624,7 @@ times t (sorted), with values u and derivatives ks
             copyto!(out, view(u[k], idxs))
         end
     elseif k > 0
-        node_derivative!(out, id, k, idxs, deriv)
+        node_derivative!(out, id, tval, k, idxs, deriv)
     else
         id.sensitivitymode && error(SENSITIVITY_INTERP_MESSAGE)
         dt = t[i] - t[i - 1]

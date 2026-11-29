@@ -313,3 +313,54 @@ end
     @test allpaths(bwd, -0.0, Val{0}, :left) == [2.0]
     @test allpaths(bwd, -0.0, Val{1}, :left) == [-1.0]
 end
+
+@testset "Hermite derivatives at saved interval boundaries" begin
+    hermite_types = (
+        SciMLBase.HermiteInterpolation,
+        (t, u, du) -> SciMLBase.BasicInterpolation(t, u, du, true),
+    )
+    for make_interp in hermite_types
+        scalar = make_interp([0.0, 1.0, 1.0], Float32[0, 1, 2], Float32[1, 1, 3])
+        @test (@inferred oop(scalar, 0.5, nothing, Val{1}, :left)) === 1.0
+        @test (@inferred oop(scalar, 1.0, nothing, Val{1}, :left)) === 1.0
+        @test (@inferred oop(scalar, 1.0, nothing, Val{1}, :right)) === 3.0
+    end
+
+    for make_interp in hermite_types, times in ([0.0, 1.0, 1.0], Float32[0, 1, 1])
+        states = [Float32[0, 0], Float32[1, 3], Float32[2, 4]]
+        left_slope = Float32[1, 3]
+        right_slope = Float32[3, 2]
+        slopes = [right_slope, left_slope, right_slope]
+        interp = make_interp(times, states, slopes)
+        left_interval = make_interp(times[1:2], states[1:2], slopes[1:2])
+        right_interval = make_interp(
+            [times[end], 2 * times[end]], [states[end], states[end] + right_slope],
+            [right_slope, right_slope]
+        )
+        for (side, interval) in ((:left, left_interval), (:right, right_interval))
+            expected = oop(interval, 1.0, nothing, Val{1}, side)
+            result = oop(interp, 1.0, nothing, Val{1}, side)
+            batch = only(oop(interp, [1.0], nothing, Val{1}, side).u)
+            @test result isa Vector{Float64}
+            @test result == batch == expected
+            @test oop(interp, 1.0, 2, Val{1}, side) === expected[2]
+            @test interp(nothing, 1.0, 2, Val{1}, nothing, side) === expected[2]
+            slice = oop(interp, 1.0, [2, 1], Val{1}, side)
+            @test slice isa Vector{Float32}
+            @test slice == oop(interval, 1.0, [2, 1], Val{1}, side)
+            unbuffered_slice = interp(nothing, 1.0, [2, 1], Val{1}, nothing, side)
+            @test unbuffered_slice isa Vector{Float64}
+            @test unbuffered_slice == interval(nothing, 1.0, [2, 1], Val{1}, nothing, side)
+
+            out = zeros(Float32, 2)
+            interp(out, 1.0, nothing, Val{1}, nothing, side)
+            @test out == expected
+            result[1] = 9
+            @test slopes == [Float32[3, 2], Float32[1, 3], Float32[3, 2]]
+            batch[2] = 9
+            @test slopes == [Float32[3, 2], Float32[1, 3], Float32[3, 2]]
+            @test oop(interp, 1.0, nothing, Val{1}, side) == expected
+            @test oop(interp, 0.5, nothing, Val{1}, side) == [0.5, 3.25]
+        end
+    end
+end
