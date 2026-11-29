@@ -321,15 +321,16 @@ end
 # (which may be a Tangent for immutable structs or an FData/MutableTangent
 # for other layouts). We can't use Mooncake.increment!! because of type
 # mismatches between Tangent and FData. Instead, walk the NamedTuple
-# structure and accumulate Vector-typed leaves in place. Fields that share a
-# vector share its tangent, so each `(dest, src)` pair of leaves is added once.
+# structure and accumulate Vector-typed leaves in place. Leaves that share a
+# vector or a memory share its tangent, so each pair from `_buffers` is added once.
 function _accumulate_p_fdata!(dest, src, seen = IdDict{Any, Nothing}())
     (dest isa NoFData || dest isa NoTangent || src isa NoFData || src isa NoTangent) &&
         return nothing
     if dest isa Vector{<:Real} && src isa Vector{<:Real}
-        haskey(seen, (dest, src)) && return nothing
-        seen[(dest, src)] = nothing
-        @. dest += src
+        dest_buf, src_buf = _buffers(dest, src)
+        haskey(seen, (dest_buf, src_buf)) && return nothing
+        seen[(dest_buf, src_buf)] = nothing
+        dest_buf .+= src_buf
         return nothing
     end
     # Tangent / MutableTangent use .fields; FData uses .data.
@@ -352,6 +353,21 @@ function _accumulate_p_fdata!(dest, src, seen = IdDict{Any, Nothing}())
         _accumulate_p_fdata!(getfield(dest_fields, name), getfield(src_fields, name), seen)
     end
     return nothing
+end
+
+# The buffers to add for two vector tangents. From Julia 1.11 on, distinct vectors can
+# share one memory (`v` and `reshape(v, 1)` from Julia 1.12 on), and Mooncake gives their
+# tangents one memory too, with the primal's length and offsets, so the whole memories are
+# added once. Tangents with another layout fall back to the vectors.
+@static if VERSION >= v"1.11"
+    function _buffers(dest::Vector, src::Vector)
+        dest_mem, src_mem = dest.ref.mem, src.ref.mem
+        same_layout = length(dest_mem) == length(src_mem) &&
+            pointer(dest) - pointer(dest_mem) == pointer(src) - pointer(src_mem)
+        return same_layout ? (dest_mem, src_mem) : (dest, src)
+    end
+else
+    _buffers(dest::Vector, src::Vector) = (dest, src)
 end
 
 # The tangent of `prob.p` inside `sol_fdata`, the destination of the parameter

@@ -397,9 +397,11 @@ two_vector_observed_no_t(sym, u, p) = two_vector_observed_no_t(sym)(u, p)
     v = [0.5]
     # At the states 3 and 5 the gradient of the sum is 8 for `a` and 4 for `b`,
     # so 12 for one vector that both hold. Without time, at the state 3, it is
-    # 3, 2 and 5.
+    # 3, 2 and 5. From Julia 1.12 on, `reshape(v, 1)` is a second vector over
+    # the memory of `v`; on 1.10 and 1.11 it is `v` itself.
     for (p, label, da, db, nda, ndb) in (
             (TwoVectorParameters(v, v), "shared", 12.0, 12.0, 5.0, 5.0),
+            (TwoVectorParameters(v, reshape(v, 1)), "shared memory", 12.0, 12.0, 5.0, 5.0),
             (TwoVectorParameters([0.5], [0.5]), "separate", 8.0, 4.0, 3.0, 2.0),
         )
         probs = (
