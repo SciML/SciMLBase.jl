@@ -492,6 +492,30 @@ end
     @test h(3.0, 1.0, Val{1}) == [4.0, 8.0]
     @test h(3.0, 1.5) == [12.0, 24.0]
 
+    times = [1.5, 0.5, 1.0]
+    @test (batch = h(3.0, times); batch isa DiffEqArray && batch.t == times)
+    @test h(3.0, times).u == [[12.0, 24.0], [3.5, 1.0], u0]
+    @test h(3.0, times, Val{1}; idxs = 2).u == [8.0, 2.0, 8.0]
+
+    function zero_history(p, t, ::Type{Val{0}}; idxs = nothing)
+        return prehistory(p, t; idxs)
+    end
+    function zero_history(out, p, t, ::Type{Val{0}}; idxs = nothing)
+        return out .= prehistory(p, t; idxs)
+    end
+    zero_prob = remake(prob; h = zero_history)
+    zero_sol = SciMLBase.build_solution(zero_prob, nothing, sol.t, sol.u)
+    tagged = SymbolicIndexingInterface.get_history_function(zero_sol)
+    @test tagged(3.0, 0.5, Val{0}) == [3.5, 1.0]
+    @test tagged(3.0, 0.5, Val{0}; idxs = 2) == 1.0
+    @test tagged(zeros(1), 3.0, 0.5, Val{0}; idxs = [2]) == [1.0]
+
+    sdde_prob = SDDEProblem(prob.f.f, (u, h, p, t) -> zero(u), u0, prehistory, prob.tspan, prob.p)
+    sdde_sol = SciMLBase.build_solution(sdde_prob, nothing, sol.t, sol.u)
+    sdde_h = SymbolicIndexingInterface.get_history_function(sdde_sol)
+    @test sdde_h(3.0, 0.5) == [3.5, 1.0]
+    @test sdde_h(3.0, 1.0) == u0
+
     reverse_prob = remake(prob; tspan = (2.0, 1.0), h = (p, t) -> prehistory(p, t))
     reverse_sol = SciMLBase.build_solution(reverse_prob, nothing, [2.0, 1.0], sol.u)
     reverse_h = SymbolicIndexingInterface.get_history_function(reverse_sol)

@@ -452,14 +452,19 @@ end
 
 _is_solution_prehistory(prob, t) = false
 
-function _is_solution_prehistory(prob::AbstractDDEProblem, t::Number)
+function _is_solution_prehistory(prob::Union{AbstractDDEProblem, AbstractSDDEProblem}, t::Number)
     tstart, tend = prob.tspan
     return tend < tstart ? t > tstart : t < tstart
 end
 
 function _evaluate_problem_history(h, deriv::Type{Val{i}}, idxs, args...) where {i}
+    # Delay solvers use the plain history method for value queries when it is available.
     if i == 0
-        return idxs === nothing ? h(args...) : h(args...; idxs)
+        if idxs === nothing && applicable(h, args...)
+            return h(args...)
+        elseif idxs !== nothing && hasmethod(h, Tuple{map(Core.Typeof, args)...}, (:idxs,))
+            return h(args...; idxs)
+        end
     end
     return idxs === nothing ? h(args..., deriv) : h(args..., deriv; idxs)
 end
@@ -471,6 +476,18 @@ function (w::DDESolutionHistoryWrapper)(
         return _evaluate_problem_history(get_history_function(w.sol.prob), deriv, idxs, p, t)
     end
     return w.sol(t, deriv; idxs)
+end
+
+function (w::DDESolutionHistoryWrapper)(
+        p, t::AbstractVector{<:Number}, deriv::Type{Val{i}} = Val{0}; idxs = nothing
+    ) where {i}
+    sol = w.sol
+    if (idxs isa AbstractVector && isempty(idxs)) ||
+            !any(ti -> _is_solution_prehistory(sol.prob, ti), t)
+        return sol(t, deriv; idxs)
+    end
+    u = map(ti -> w(p, ti, deriv; idxs), t)
+    return DiffEqArray(u, t, parameter_values(sol), sol; sol.interp, sol.dense)
 end
 
 function (w::DDESolutionHistoryWrapper)(
