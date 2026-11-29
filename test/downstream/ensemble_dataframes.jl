@@ -101,3 +101,29 @@ end
     @test names(frame) == ["timestamp", "sol 1: value65535"]
     @test frame[!, 2] == [10.0, 11.0]
 end
+
+@testset "Export of an array-valued subset and unnamed subset" begin
+    times = [0.0, 1.0]
+    sys = SymbolCache([:x, :y], Symbol[], :t)
+    f = ODEFunction((u, p, t) -> u; sys)
+    prob = ODEProblem(f, [[10.0, 15.0], [20.0, 25.0]], (0.0, 1.0))
+    y_values = [[20.0, 25.0], [22.0, 27.0]]
+    for (selector, samples) in ((2, y_values), (:y, y_values), ([:y], [[u] for u in y_values]))
+        _, saved_subsystem = SciMLBase.get_save_idxs_and_saved_subsystem(prob, selector)
+        sol = SciMLBase.build_solution(prob, :NoAlgorithm, times, samples; saved_subsystem)
+        ensemble = EnsembleSolution([sol], 0.0, true)
+        @test DataFrame(ensemble; idxs = [:y])[!, "sol 1: y"] == y_values
+        @test DataFrame(ensemble; idxs = [1])[!, "sol 1: y"] == y_values
+    end
+
+    sys = SymbolCache(Symbol[], [:p], :t)
+    f = ODEFunction((u, p, t) -> u; sys)
+    prob = ODEProblem(f, [10.0, 20.0], (0.0, 1.0), [1.0])
+    _, saved_subsystem = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [2])
+    sol = SciMLBase.build_solution(
+        prob, :NoAlgorithm, times, [[20.0], [22.0]]; saved_subsystem
+    )
+    frame = DataFrame(EnsembleSolution([sol], 0.0, true); idxs = [1])
+    @test names(frame) == ["timestamp", "sol 1: value1"]
+    @test frame[!, 2] == [20.0, 22.0]
+end
