@@ -450,18 +450,35 @@ struct DDESolutionHistoryWrapper{T}
     sol::T
 end
 
-function (w::DDESolutionHistoryWrapper)(p, t; idxs = nothing)
-    return w.sol(t; idxs)
+_is_solution_prehistory(prob, t) = false
+
+function _is_solution_prehistory(prob::AbstractDDEProblem, t::Number)
+    tstart, tend = prob.tspan
+    return tend < tstart ? t > tstart : t < tstart
 end
-function (w::DDESolutionHistoryWrapper)(out, p, t; idxs = nothing)
-    return w.sol(out, t; idxs)
+
+function _evaluate_problem_history(h, deriv::Type{Val{i}}, idxs, args...) where {i}
+    if i == 0
+        return idxs === nothing ? h(args...) : h(args...; idxs)
+    end
+    return idxs === nothing ? h(args..., deriv) : h(args..., deriv; idxs)
 end
-function (w::DDESolutionHistoryWrapper)(p, t, deriv::Type{Val{i}}; idxs = nothing) where {i}
+
+function (w::DDESolutionHistoryWrapper)(
+        p, t, deriv::Type{Val{i}} = Val{0}; idxs = nothing
+    ) where {i}
+    if _is_solution_prehistory(w.sol.prob, t)
+        return _evaluate_problem_history(get_history_function(w.sol.prob), deriv, idxs, p, t)
+    end
     return w.sol(t, deriv; idxs)
 end
+
 function (w::DDESolutionHistoryWrapper)(
-        out, p, t, deriv::Type{Val{i}}; idxs = nothing
+        out, p, t, deriv::Type{Val{i}} = Val{0}; idxs = nothing
     ) where {i}
+    if _is_solution_prehistory(w.sol.prob, t)
+        return _evaluate_problem_history(get_history_function(w.sol.prob), deriv, idxs, out, p, t)
+    end
     return w.sol(out, t, deriv; idxs)
 end
 

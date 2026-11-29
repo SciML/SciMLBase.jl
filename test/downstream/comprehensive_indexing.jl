@@ -1187,11 +1187,20 @@ end
     step!(integ, 10.0, true)
     @test integ[sym] ≈ SciMLBase.get_sol(integ)(integ.t - integ.ps[delay]; idxs = original)
     sol = solve(prob, MethodOfSteps(Tsit5()))
-    @test sol[sym] ≈ sol(sol.t .- sol.ps[delay]; idxs = original)
+    tstart = first(prob.tspan)
+    τ = sol.ps[delay]
+    expected = map(sol.t .- τ) do delayed_t
+        return delayed_t < tstart ? 0.1 + delayed_t : sol(delayed_t; idxs = original)
+    end
+    @test sol[sym] ≈ expected
     @test sol(sol.t; idxs = sym).u ≈ sol[sym]
     times = collect(range(prob.tspan...; length = 11))
     @test_nowarn sol(times[end]; idxs = sym)
     @test sol(times; idxs = sym).u ≈ [sol(t; idxs = sym) for t in times]
+    early_times = [tstart, tstart + τ / 2, tstart + τ]
+    early_expected = [0.1 + tstart - τ, 0.1 + tstart - τ / 2, prob[original]]
+    @test sol(tstart; idxs = sym) ≈ early_expected[1]
+    @test sol(early_times; idxs = sym).u ≈ early_expected
 end
 
 # @testset "SDDEs" begin

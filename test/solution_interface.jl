@@ -456,3 +456,46 @@ end
     markov = SciMLBase._observed_problem_state(MarkovHistorySol(), [1.0], nothing, 0.0)
     @test markov.h === nothing
 end
+
+@testset "DDE solution history at the integration start" begin
+    function prehistory(p, t; idxs = nothing)
+        u = [p + t, 2t]
+        return idxs === nothing ? u : u[idxs]
+    end
+    function prehistory(p, t, ::Type{Val{1}}; idxs = nothing)
+        du = [1.0, 2.0]
+        return idxs === nothing ? du : du[idxs]
+    end
+    function prehistory(out, p, t; idxs = nothing)
+        return out .= prehistory(p, t; idxs)
+    end
+    function prehistory(out, p, t, deriv::Type{Val{1}}; idxs = nothing)
+        return out .= prehistory(p, t, deriv; idxs)
+    end
+
+    u0 = [10.0, 20.0]
+    prob = DDEProblem((u, h, p, t) -> u, u0, prehistory, (1.0, 2.0), 2.0)
+    sol = SciMLBase.build_solution(prob, nothing, [1.0, 2.0], [u0, [14.0, 28.0]])
+    h = SymbolicIndexingInterface.get_history_function(sol)
+
+    @test h(3.0, 0.5) == [3.5, 1.0]
+    @test h(3.0, 0.5; idxs = 2) == 1.0
+    @test h(3.0, 0.5, Val{0}) == [3.5, 1.0]
+    @test h(3.0, 0.5, Val{1}) == [1.0, 2.0]
+    @test h(3.0, 0.5, Val{1}; idxs = 2) == 2.0
+    out = zeros(1)
+    h(out, 3.0, 0.5; idxs = [2])
+    @test out == [1.0]
+    h(out, 3.0, 0.5, Val{1}; idxs = [2])
+    @test out == [2.0]
+    @test h(3.0, 1.0) == u0
+    @test h(3.0, 1.0, Val{1}) == [4.0, 8.0]
+    @test h(3.0, 1.5) == [12.0, 24.0]
+
+    reverse_prob = remake(prob; tspan = (2.0, 1.0), h = (p, t) -> prehistory(p, t))
+    reverse_sol = SciMLBase.build_solution(reverse_prob, nothing, [2.0, 1.0], sol.u)
+    reverse_h = SymbolicIndexingInterface.get_history_function(reverse_sol)
+    @test reverse_h(3.0, 2.5) == [5.5, 5.0]
+    @test reverse_h(3.0, 2.0) == u0
+    @test reverse_h(3.0, 1.5) == [12.0, 24.0]
+end
