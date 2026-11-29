@@ -1,14 +1,40 @@
 module SciMLBaseDataFramesExt
 
-using SciMLBase: AbstractTimeseriesSolution, EnsembleSolution
+using SciMLBase:
+    AbstractTimeseriesSolution, EnsembleSolution, get_saved_state_idxs, get_saved_subsystem
+using SymbolicIndexingInterface: state_values, variable_symbols
 import DataFrames: DataFrame
-import Tables
+
+function saved_component_names(trajectory, states, array_state)
+    symbols = collect(variable_symbols(trajectory))
+    subsystem = get_saved_subsystem(trajectory)
+    if subsystem !== nothing
+        mapping = subsystem.state_map
+        original_indices = if mapping isa AbstractVector
+            mapping
+        elseif length(mapping) == 1
+            # An integer scalar save_idxs stores the original index as its map value.
+            original, saved = only(mapping)
+            [saved == 1 ? original : saved]
+        else
+            get_saved_state_idxs(subsystem)
+        end
+        return Symbol.(symbols[original_indices])
+    end
+    isempty(symbols) || return Symbol.(symbols)
+    array_state || return (:value,)
+    layout = isempty(states) ? state_values(trajectory.prob) : first(states)
+    layout isa AbstractArray || throw(ArgumentError("cannot determine the unsaved trajectory's state layout"))
+    return [Symbol("value", i) for i in 1:length(layout)]
+end
 
 """
     DataFrame(ensemble::EnsembleSolution; idxs, copycols = true)
 
 Export selected components from saved trajectories that share a time grid.
-Select components by one-based index or by their Tables column names.
+Select components by one-based position in the saved state or by their names.
+Names follow the saved-subsystem mapping when available and the trajectory's
+symbolic variable order otherwise.
 The frame has a `timestamp` column followed by `sol i: component` columns
 for each trajectory in order.
 """
@@ -30,14 +56,14 @@ function DataFrame(
     columns = Pair{Symbol, AbstractVector}[:timestamp => times]
     if !isempty(idxs)
         for (i, trajectory) in enumerate(trajectories)
-            rows = Tables.rows(trajectory)
-            component_names = Base.tail(Tables.schema(rows).names)
+            states = trajectory.u
+            array_state = isempty(states) ? eltype(states) <: AbstractArray : first(states) isa AbstractArray
+            component_names = saved_component_names(trajectory, states, array_state)
             for idx in idxs
                 component = idx isa Integer ? idx : findfirst(isequal(idx), component_names)
                 isnothing(component) && throw(ArgumentError("unknown component: $idx"))
                 name = component_names[component]
-                column = Int(component) + 1
-                values = [Tables.getcolumn(row, column) for row in rows]
+                values = array_state ? [state[component] for state in states] : collect(states)
                 push!(columns, Symbol("sol ", i, ": ", name) => values)
             end
         end

@@ -19,7 +19,9 @@ end
     @test by_index[!, "sol 1: x"] == [10.0, 11.0]
     @test by_index[!, "sol 2: x"] == [30.0, 31.0]
     @test DataFrame(ensemble; idxs = [:x]) == by_index
-    @test DataFrame(ensemble; idxs = [2, 1])[!, "sol 1: y"] == [20.0, 22.0]
+    reversed = DataFrame(ensemble; idxs = [2, 1])
+    @test names(reversed) == ["timestamp", "sol 1: y", "sol 1: x", "sol 2: y", "sol 2: x"]
+    @test reversed[!, "sol 1: y"] == [20.0, 22.0]
 
     timestamp_sys = SymbolCache([:timestamp, :y], Symbol[], :t)
     timestamp_sol = saved_solution(times, [10.0, 20.0], [11.0, 22.0]; sys = timestamp_sys)
@@ -48,4 +50,54 @@ end
     @test_throws ArgumentError DataFrame(EnsembleSolution([sol, shifted], 0.0, true); idxs = [1])
     empty_ensemble = EnsembleSolution(typeof(sol)[], (2, 2, 0), 0.0, true, nothing)
     @test_throws ArgumentError DataFrame(empty_ensemble; idxs = [1])
+end
+
+@testset "Export of partial and empty saved states" begin
+    times = [0.0, 1.0]
+    sys = SymbolCache([:x, :y, :z], Symbol[], :t)
+    prob = ODEProblem(ODEFunction((u, p, t) -> u; sys), [10.0, 20.0, 30.0], (0.0, 1.0))
+    _, saved_subsystem = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [:z, :y])
+    partial = SciMLBase.build_solution(
+        prob, :NoAlgorithm, times, [[30.0, 20.0], [33.0, 22.0]]; saved_subsystem
+    )
+    ensemble = EnsembleSolution([partial], 0.0, true)
+    partial_frame = DataFrame(ensemble; idxs = [1, 2])
+    @test names(partial_frame) == ["timestamp", "sol 1: z", "sol 1: y"]
+    @test partial_frame[!, "sol 1: z"] == [30.0, 33.0]
+    @test partial_frame[!, "sol 1: y"] == [20.0, 22.0]
+    @test DataFrame(ensemble; idxs = [:z, :y]) == partial_frame
+    @test_throws ArgumentError DataFrame(ensemble; idxs = [:x])
+
+    _, saved_subsystem = SciMLBase.get_save_idxs_and_saved_subsystem(prob, 2)
+    scalar = SciMLBase.build_solution(prob, :NoAlgorithm, times, [20.0, 22.0]; saved_subsystem)
+    scalar_ensemble = EnsembleSolution([scalar], 0.0, true)
+    @test DataFrame(scalar_ensemble; idxs = [1])[!, "sol 1: y"] == [20.0, 22.0]
+    @test DataFrame(scalar_ensemble; idxs = [:y])[!, "sol 1: y"] == [20.0, 22.0]
+
+    empty_sol = SciMLBase.build_solution(prob, :NoAlgorithm, Int[], Vector{Float64}[])
+    empty_frame = DataFrame(EnsembleSolution([empty_sol], 0.0, true); idxs = [:y])
+    @test empty_frame.timestamp isa Vector{Int}
+    @test empty_frame[!, "sol 1: y"] isa Vector{Float64}
+    @test size(empty_frame) == (0, 2)
+
+    unnamed_prob = ODEProblem((u, p, t) -> u, [1.0, 2.0], (0, 1))
+    unnamed_empty = SciMLBase.build_solution(
+        unnamed_prob, :NoAlgorithm, Int[], Vector{Float64}[]
+    )
+    unnamed_frame = DataFrame(EnsembleSolution([unnamed_empty], 0.0, true); idxs = [2])
+    @test names(unnamed_frame) == ["timestamp", "sol 1: value2"]
+    @test unnamed_frame[!, 2] isa Vector{Float64}
+    @test size(unnamed_frame) == (0, 2)
+end
+
+@testset "Export from a wide saved state" begin
+    width = 65_535
+    first_state = zeros(width)
+    second_state = zeros(width)
+    first_state[end] = 10.0
+    second_state[end] = 11.0
+    sol = saved_solution([0.0, 1.0], first_state, second_state)
+    frame = DataFrame(EnsembleSolution([sol], 0.0, true); idxs = [width])
+    @test names(frame) == ["timestamp", "sol 1: value65535"]
+    @test frame[!, 2] == [10.0, 11.0]
 end
