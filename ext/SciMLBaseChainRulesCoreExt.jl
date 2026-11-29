@@ -117,13 +117,19 @@ function ChainRulesCore.rrule(::SciMLBase.EnsembleSolution, sim, time, converged
 end
 
 function ChainRulesCore.rrule(
-        ::Type{<:SciMLBase.NonlinearSolution{
-            T, N, uType, R, P, A, O, uType2, S, Tr}}, u, resid, prob,
-        args...) where {T, N, uType, R, P, A, O, uType2, S, Tr}
+        ::Type{S}, u, resid, prob, alg, retcode, original, left, right, stats,
+        trace) where {S <: SciMLBase.NonlinearSolution}
     function NonlinearSolutionAdjoint(ȳ)
-        (NoTangent(), ȳ.u, NoTangent(), ȳ.prob, ntuple(_ -> NoTangent(), length(args))...)
+        ȳ = ChainRulesCore.unthunk(ȳ)
+        if ȳ isa Union{ChainRulesCore.Tangent, ChainRulesCore.AbstractZero}
+            return (NoTangent(), ȳ.u, ȳ.resid, ȳ.prob, ȳ.alg, NoTangent(),
+                ȳ.original, ȳ.left, ȳ.right, ȳ.stats, ȳ.trace)
+        end
+        # The indexing adjoint can carry state cotangents in a solution with primal metadata.
+        du = ȳ isa SciMLBase.AbstractNonlinearSolution ? state_values(ȳ) : ȳ
+        return (NoTangent(), du, ntuple(_ -> NoTangent(), 9)...)
     end
-    SciMLBase.NonlinearSolution{T, N, uType, R, P, A, O, uType2, S, Tr}(u, resid, prob, args...),
+    return S(u, resid, prob, alg, retcode, original, left, right, stats, trace),
     NonlinearSolutionAdjoint
 end
 

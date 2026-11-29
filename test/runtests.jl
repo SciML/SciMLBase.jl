@@ -45,6 +45,9 @@ end
         @time @safetestset "Solution interface" begin
             include("solution_interface.jl")
         end
+        @time @safetestset "Nonlinear solution autodiff" begin
+            include("nonlinear_solution_ad.jl")
+        end
         @time @safetestset "DE function conversion" begin
             include("convert_tests.jl")
         end
