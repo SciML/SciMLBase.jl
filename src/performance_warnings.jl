@@ -4,7 +4,13 @@ should_warn_paramtype(p::AbstractArray) = !isconcretetype(eltype(p))
 should_warn_paramtype(::Dict{K, V}) where {K, V} = !isconcretetype(V)
 should_warn_paramtype(p::AbstractArray{<:AbstractArray}) = any(should_warn_paramtype, p)
 should_warn_paramtype(p::Tuple) = any(should_warn_paramtype, p)
-should_warn_paramtype(p::NamedTuple) = should_warn_paramtype(values(p))
+@generated function should_warn_paramtype(p::NamedTuple{names}) where {names}
+    # Keep Base's unrolled path for small tuples. For wide NamedTuples,
+    # constant field indices let each check specialize without copying the fields.
+    length(names) <= 32 && return :(should_warn_paramtype(values(p)))
+    checks = [:(should_warn_paramtype(getfield(p, $i)) && return true) for i in eachindex(names)]
+    return Expr(:block, checks..., :(return false))
+end
 should_warn_paramtype(p) = false
 
 const WARN_PARAMTYPE_MESSAGE = """
