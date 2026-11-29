@@ -61,8 +61,9 @@ or the steady state solution to a differential equation defined by a SteadyState
   - `left`: if the solver is bracketing method, this is the final left bracket value.
   - `right`: if the solver is bracketing method, this is the final right bracket value.
   - `stats`: statistics of the solver, such as the number of function evaluations required.
+  - `timer_outputs`: timing information collected by the solver, or `nothing` when unavailable.
 """
-struct NonlinearSolution{T, N, uType, R, P, A, O, uType2, S, Tr, RC} <:
+struct NonlinearSolution{T, N, uType, R, P, A, O, uType2, S, Tr, RC, TO} <:
     AbstractNonlinearSolution{T, N}
     u::uType
     resid::R
@@ -74,18 +75,23 @@ struct NonlinearSolution{T, N, uType, R, P, A, O, uType2, S, Tr, RC} <:
     right::uType2
     stats::S
     trace::Tr
+    timer_outputs::TO
 end
 
-function NonlinearSolution(u, resid, prob, alg, retcode, original, left, right, stats, trace)
+function NonlinearSolution(
+        u, resid, prob, alg, retcode, original, left, right, stats, trace,
+        timer_outputs = nothing
+    )
     T = eltype(eltype(u))
     N = ndims(u)
 
     return NonlinearSolution{
         T, N, typeof(u), typeof(resid), typeof(prob), typeof(alg),
         typeof(original), typeof(left), typeof(stats), typeof(trace), typeof(retcode),
+        typeof(timer_outputs),
     }(
         u, resid, prob, alg,
-        retcode, original, left, right, stats, trace
+        retcode, original, left, right, stats, trace, timer_outputs
     )
 end
 
@@ -100,6 +106,14 @@ function NonlinearSolution{T, N, uType, R, P, A, O, uType2, S, Tr}(
     }(
         u, resid, prob, alg,
         retcode, original, left, right, stats, trace
+    )
+end
+
+function NonlinearSolution{T, N, uType, R, P, A, O, uType2, S, Tr, RC}(
+        u, resid, prob, alg, retcode, original, left, right, stats, trace
+    ) where {T, N, uType, R, P, A, O, uType2, S, Tr, RC}
+    return NonlinearSolution{T, N, uType, R, P, A, O, uType2, S, Tr, RC, Nothing}(
+        u, resid, prob, alg, retcode, original, left, right, stats, trace, nothing
     )
 end
 
@@ -128,11 +142,12 @@ function build_solution(
         right = nothing,
         stats = nothing,
         trace = nothing,
+        timer_outputs = nothing,
         kwargs...
     )
     return NonlinearSolution(
         u, resid, prob, alg, retcode,
-        original, left, right, stats, trace
+        original, left, right, stats, trace, timer_outputs
     )
 end
 
@@ -175,9 +190,10 @@ that family has a distinct reconstruction invariant.
 function sensitivity_solution(sol::AbstractNonlinearSolution, u)
     # Some of the subtypes might not have a trace field
     trace = hasfield(typeof(sol), :trace) ? sol.trace : nothing
+    timer_outputs = hasfield(typeof(sol), :timer_outputs) ? sol.timer_outputs : nothing
 
     return NonlinearSolution(
         u, sol.resid, sol.prob, sol.alg, sol.retcode,
-        sol.original, sol.left, sol.right, sol.stats, trace
+        sol.original, sol.left, sol.right, sol.stats, trace, timer_outputs
     )
 end

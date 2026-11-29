@@ -48,6 +48,14 @@ f(u, p) = u .* u .- p
 u0 = [1.0, 1.0]
 p = 2.0
 prob = NonlinearProblem(f, u0, p)
+
+@testset "Default nonlinear solve" begin
+    result = solve(prob)
+    @test SciMLBase.successful_retcode(result)
+    @test result.u ≈ fill(sqrt(p), length(u0))
+    @test result.timer_outputs === nothing
+end
+
 ensembleprob = EnsembleProblem(prob, [u0, u0 .+ rand(2), u0 .+ rand(2), u0 .+ rand(2)])
 
 sol = solve(ensembleprob, EnsembleThreads(), trajectories = 4, maxiters = 100)
