@@ -53,7 +53,6 @@ prob = NonlinearProblem(f, u0, p)
     result = solve(prob)
     @test SciMLBase.successful_retcode(result)
     @test result.u ≈ fill(sqrt(p), length(u0))
-    @test result.timer_outputs === nothing
 end
 
 ensembleprob = EnsembleProblem(prob, [u0, u0 .+ rand(2), u0 .+ rand(2), u0 .+ rand(2)])

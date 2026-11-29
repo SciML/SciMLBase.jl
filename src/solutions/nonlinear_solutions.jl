@@ -113,6 +113,14 @@ function NonlinearSolution{T, N, uType, R, P, A, O, uType2, S, Tr, RC}(
         u, resid, prob, alg, retcode, original, left, right, stats, trace
     ) where {T, N, uType, R, P, A, O, uType2, S, Tr, RC}
     return NonlinearSolution{T, N, uType, R, P, A, O, uType2, S, Tr, RC, Nothing}(
+        u, resid, prob, alg, retcode, original, left, right, stats, trace
+    )
+end
+
+function NonlinearSolution{T, N, uType, R, P, A, O, uType2, S, Tr, RC, Nothing}(
+        u, resid, prob, alg, retcode, original, left, right, stats, trace
+    ) where {T, N, uType, R, P, A, O, uType2, S, Tr, RC}
+    return NonlinearSolution{T, N, uType, R, P, A, O, uType2, S, Tr, RC, Nothing}(
         u, resid, prob, alg, retcode, original, left, right, stats, trace, nothing
     )
 end

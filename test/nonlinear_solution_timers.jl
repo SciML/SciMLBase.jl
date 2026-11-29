@@ -42,6 +42,11 @@ end
             @test fieldtype(typeof(explicit), :retcode) === Any
             @test explicit.retcode === retcode
             @test explicit.timer_outputs === nothing
+
+            rebuilt = typeof(explicit)(args...)
+            @test typeof(rebuilt) === typeof(explicit)
+            @test rebuilt.original === original
+            @test rebuilt.timer_outputs === nothing
         end
     end
 
