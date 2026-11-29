@@ -54,16 +54,16 @@ using Zygote: gradient
         left, right = 0.0im, 3.0
         sol = SciMLBase.build_solution(prob, nothing, u, resid; left, right)
         @test sol.right === 3.0 + 0.0im
-        _, back = rrule(
-            typeof(sol), u, resid, prob, sol.alg, sol.retcode, sol.original,
-            left, right, sol.stats, sol.trace,
+        S = typeof(sol)
+        constructor_args(l, r) = (
+            u, resid, prob, sol.alg, sol.retcode, sol.original, l, r, sol.stats, sol.trace,
         )
-        @test back(Tangent{typeof(sol)}(; right = 1.0im))[9] === 0.0
-        @test back(Tangent{typeof(sol)}(; right = 1.0 + 2.0im))[9] === 1.0
-        dr, = gradient(right) do right
-            imag(SciMLBase.build_solution(prob, nothing, u, resid; left, right).right)
-        end
-        @test dr == 0.0
+        @test rrule(S, constructor_args(left, right)...) === nothing
+        @test rrule(S, constructor_args(0.0, sol.right)...) === nothing
+        right_loss(r) = imag(SciMLBase.build_solution(prob, nothing, u, resid; left, right = r).right)
+        left_loss(l) = imag(S(constructor_args(l, sol.right)...).left)
+        @test gradient(right_loss, right) == (0.0,)
+        @test gradient(left_loss, 0.0) == (0.0,)
     end
 
     @testset "Direct rule" begin
