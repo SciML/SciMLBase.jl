@@ -66,36 +66,11 @@ Mooncake.tangent_type(::Type{<:SciMLBase.ODENLStepData}) = Mooncake.NoTangent
 @is_primitive MinimalCtx Tuple{typeof(SciMLBase.tmap), Any, Vararg}
 @is_primitive MinimalCtx Tuple{typeof(SciMLBase.responsible_map), Any, Vararg}
 
-# Helper to accumulate tangents
-function _accum_tangents(a::NoTangent, b::NoTangent)
-    return NoTangent()
-end
-function _accum_tangents(a::NoTangent, b)
-    return b
-end
-function _accum_tangents(a, b::NoTangent)
-    return a
-end
-function _accum_tangents(a::T, b::T) where {T <: Number}
-    return a + b
-end
-function _accum_tangents(a::Tuple, b::Tuple)
-    return map(_accum_tangents, a, b)
-end
-function _accum_tangents(a::NamedTuple{N}, b::NamedTuple{N}) where {N}
-    return NamedTuple{N}(map(_accum_tangents, values(a), values(b)))
-end
-function _accum_tangents(a, b)
-    # Fallback: try addition
-    return a + b
-end
-
 function rrule!!(
         mapper_dual::CoDual{M}, f_dual::CoDual, args_dual::CoDual...
     ) where {M <: Union{typeof(SciMLBase.tmap), typeof(SciMLBase.responsible_map)}}
     f = primal(f_dual)
     args = map(primal, args_dual)
-    args_tangents = map(tangent, args_dual)
     n = length(args[1])
 
     if n == 0
@@ -104,31 +79,45 @@ function rrule!!(
         return zero_fcodual(ys), NoPullback(mapper_dual, f_dual, args_dual...)
     end
 
-    caches = Vector{Any}(undef, n)
-    ys = SciMLBase._responsible_map(f, args) do i, values...
-        caches[i] = prepare_pullback_cache(f, values...)
-        return f(values...)
+    getindex_dual = zero_fcodual(getindex)
+    index_rules = map(arg -> build_rrule(getindex, arg, 1), args)
+    outputs = Vector{CoDual}(undef, n)
+    pullbacks = Vector{Any}(undef, n)
+    ys = SciMLBase._responsible_map(f, args) do i
+        i_dual = zero_fcodual(i)
+        indexed = map((rule, arg) -> rule(getindex_dual, arg, i_dual), index_rules, args_dual)
+        values_dual = map(first, indexed)
+        rule = build_rrule(f, map(primal, values_dual)...)
+        y_dual, pullback = rule(f_dual, values_dual...)
+        outputs[i] = y_dual
+        pullbacks[i] = pullback, map(last, indexed)
+        return primal(y_dual)
     end
-    ys_codual = zero_fcodual(ys)
-    ys_tangent = tangent(ys_codual)
 
-    # Serial maps apply pullbacks in reverse order for stateful callbacks.
-    indices = M === typeof(SciMLBase.responsible_map) ? (n:-1:1) : (1:n)
+    # Use the callback's forward data so repeated references share one cotangent.
+    ys_tangent = Mooncake.tangent_type(typeof(ys))(undef, n)
+    for i in eachindex(ys)
+        ys_tangent[i] = tangent(tangent(outputs[i]), instantiate(lazy_zero_rdata(ys[i])))
+    end
+    f_zero = lazy_zero_rdata(f)
+    args_zero = map(lazy_zero_rdata, args)
+
     function ensemble_map_pullback!!(::NoRData)
-        Δf = NoTangent()
-        for i in indices
-            arg_i = ntuple(j -> args[j][i], length(args))
-            _, tangents_i = value_and_pullback!!(caches[i], ys_tangent[i], f, arg_i...)
-            Δf = _accum_tangents(Δf, tangents_i[1])
-            for j in 1:length(args)
-                args_tangents[j][i] = increment!!(args_tangents[j][i], tangents_i[j + 1])
+        Δf = instantiate(f_zero)
+        Δargs = map(instantiate, args_zero)
+        for i in n:-1:1
+            pullback, index_pullbacks = pullbacks[i]
+            df, dvalues... = pullback(rdata(ys_tangent[i]))
+            Δf = increment!!(Δf, df)
+            Δargs = map(Δargs, index_pullbacks, dvalues) do darg, index_pullback, dvalue
+                _, dindexed, _ = index_pullback(dvalue)
+                increment!!(darg, dindexed)
             end
         end
-        Δargs = ntuple(_ -> NoRData(), length(args))
-        return NoTangent(), Δf, Δargs...
+        return NoRData(), Δf, Δargs...
     end
 
-    return ys_codual, ensemble_map_pullback!!
+    return CoDual(ys, ys_tangent), ensemble_map_pullback!!
 end
 
 # =============================================================================
