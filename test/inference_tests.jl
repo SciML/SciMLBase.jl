@@ -75,6 +75,45 @@ end
     @test output[2] === big
 end
 
+@testset "ensemble maps preserve mixed values" begin
+    big = Int64(2)^53 + 1
+    for input in (Any[1.5, big, missing, nothing], Any[nothing, missing, 1.5, big])
+        for ensemble_map in (responsible_map, tmap)
+            calls = zeros(Int, length(input))
+            output = ensemble_map(eachindex(input), input) do i, value
+                calls[i] += 1
+                return value
+            end
+            @test all(==(1), calls)
+            @test all(map(===, output, input))
+            @test eltype(output) === Union{Real, Missing, Nothing}
+        end
+    end
+end
+
+@testset "responsible_map allocation growth on abstract inputs" begin
+    as_float(x) = Float64(x)
+    serial_map(input) = responsible_map(as_float, input)
+    function typed_fill(input)
+        output = Vector{Float64}(undef, length(input))
+        for i in eachindex(input)
+            output[i] = as_float(input[i])
+        end
+        return output
+    end
+    allocated(f, input) = @allocated f(input)
+
+    n = 50_000
+    short = Any[1:n...]
+    long = Any[1:(2n)...]
+    @test serial_map(long)::Vector{Float64} == typed_fill(long)
+    allocated(serial_map, short)
+    allocated(typed_fill, short)
+    map_growth = allocated(serial_map, long) - allocated(serial_map, short)
+    fill_growth = allocated(typed_fill, long) - allocated(typed_fill, short)
+    @test map_growth <= fill_growth + sizeof(Float64) * n ÷ 2
+end
+
 @testset "tmap homogeneous results from abstract inputs" begin
     input = Any[i for i in 1:100_000]
     allocated(input) = @allocated tmap(identity, input)

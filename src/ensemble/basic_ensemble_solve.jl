@@ -506,29 +506,46 @@ function solve_batch(
     return tighten_container_eltype(batch_data)
 end
 
-function responsible_map(f, II...)
-    n = length(II[1])
+function ensemble_map_payload_type(T)
+    payload = nonmissingtype(T)
+    return Nothing <: payload ? Union{} : payload
+end
+
+function ensemble_map_typejoin(payload, T, S)
+    # Keep the inferred types and any absent values alongside the joined payloads.
+    joined = S <: Union{Missing, Nothing} ? payload : typejoin(payload, S)
+    return joined, Union{T, S, joined}
+end
+
+function responsible_map(f, inputs...)
+    n = length(inputs[1])
     T = Core.Compiler.return_type(
-        f, Tuple{ntuple(i -> typeof(II[i][1]), Val(length(II)))...}
+        f, Tuple{ntuple(i -> typeof(inputs[i][1]), Val(length(inputs)))...}
     )
     batch_data = Vector{T}(undef, n)
-    for i in 1:n
-        val = f(ntuple(ii -> II[ii][i], Val(length(II)))...)
-        # Widen when a later element does not fit (Base map/collect).
-        if val isa eltype(batch_data)
-            @inbounds batch_data[i] = val
-        else
-            new_data = Vector{
-                Base.promote_typejoin(eltype(batch_data), typeof(val)),
-            }(
-                undef, n
-            )
-            copyto!(new_data, 1, batch_data, 1, i - 1)
-            batch_data = new_data
-            @inbounds batch_data[i] = val
-        end
+    misfit = responsible_map_fill!(f, batch_data, inputs, 1)
+    misfit === nothing && return batch_data
+
+    payload = ensemble_map_payload_type(T)
+    while misfit !== nothing
+        i, val = misfit
+        payload, U = ensemble_map_typejoin(payload, eltype(batch_data), typeof(val))
+        new_data = Vector{U}(undef, n)
+        copyto!(new_data, 1, batch_data, 1, i - 1)
+        @inbounds new_data[i] = val
+        batch_data = new_data
+        misfit = responsible_map_fill!(f, batch_data, inputs, i + 1)
     end
     return batch_data
+end
+
+function responsible_map_fill!(f::F, batch_data::Vector{T}, inputs::I, first_index) where {F, T, I}
+    for i in first_index:length(batch_data)
+        val = f(ntuple(j -> inputs[j][i], Val(length(inputs)))...)
+        val isa T || return (i, val)
+        @inbounds batch_data[i] = val
+    end
+    return nothing
 end
 
 function SciMLBase.solve_batch(
@@ -623,8 +640,9 @@ function tmap_widen!(f::F, batch_data::Vector{T}, args::A) where {F, T, A}
         end
     end
     U = T
+    payload = ensemble_map_payload_type(T)
     for chunk_misfits in misfits, (_, v) in chunk_misfits
-        U = Base.promote_typejoin(U, typeof(v))
+        payload, U = ensemble_map_typejoin(payload, U, typeof(v))
     end
     U === T && return batch_data
 
