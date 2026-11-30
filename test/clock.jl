@@ -131,10 +131,17 @@ end
     sol = SciMLBase.build_solution(prob, nothing, [t0, t0 + 3], [[1.0], [1.0]])
     @test canonicalize_indexed_clock(ic, sol) == t0 .+ (0:2)
     @test canonicalize_indexed_clock(Clock(1 // 3)[1:3], sol) == t0 .+ (0:2) .// 3
+    # Fractional ticks are returned when the saved times are integers.
+    prob = SciMLBase.ODEProblem((u, p, t) -> zero(u), [1.0], (0, 2))
+    sol = SciMLBase.build_solution(prob, nothing, [0, 1, 2], [[1.0], [1.0], [1.0]])
+    for c in (Clock(0.5), Clock(1 // 2))
+        @test canonicalize_indexed_clock(c[1:3], sol) == [0.0, 0.5, 1.0]
+    end
     # Dual-number start times are supported and keep their partial derivatives.
     for c in (Clock(0.25), Clock(1 // 4; phase = 1 // 8))
         ticks = [tick(c, Dual(1.0, 1.0), k) for k in 0:2]
-        @test value.(ticks) == [tick(c, 1.0, k) for k in 0:2]
+        @test value.(ticks) == [tick(c, 1.0, k) for k in 0:2] ==
+            (iszero(c.phase) ? [1.0, 1.25, 1.5] : [1.125, 1.375, 1.625])
         @test all(t -> partials(t)[1] == 1, ticks)
     end
     # A clock without period has only a first tick, at the start time plus phase.
@@ -155,8 +162,23 @@ end
     @test periodic_tick_time(Float64, s, 40) === 1.35
     @test periodic_tick_time(Float64, periodic_schedule(Float64, 0.0, 0, 1 // 200), 270) === 1.35
     s2 = periodic_schedule(Float64, 0.3, 0.05, 0.1)
-    @test s2 isa periodic_schedule_type(Float64, Float64, Float64) === Tuple{Float64, Float64}
+    @test s2 isa periodic_schedule_type(Float64, Float64, Float64) ===
+        Tuple{Float64, Float64, Float64}
     @test (@inferred periodic_tick_time(Float64, s2, 3)) === (0.3 + 0.05) + 3 * 0.1
     s3 = periodic_schedule(Float32, 1.0f0, 0, 1 // 4)
     @test (@inferred periodic_tick_time(Float32, s3, 2)) === 1.5f0
+    # The start time and phase are converted to the time type before they are added.
+    @test periodic_tick_time(Float64, periodic_schedule(Float64, 1.0f0, 2.0f0^-24, 0.5), 0) ===
+        1.0 + 2.0^-24
+    @test periodic_tick_time(Float64, periodic_schedule(Float64, typemax(Int), 1, 0.5), 0) ===
+        2.0^63
+    # With zero phase, the first tick is the start time, also when it is more precise
+    # than the ambient BigFloat precision.
+    t0 = setprecision(() -> big(1) + big(2)^-100, BigFloat, 256)
+    setprecision(BigFloat, 24) do
+        for dt in (1 // 4, 0.25)
+            @test periodic_tick_time(BigFloat, periodic_schedule(BigFloat, t0, 0, dt), 0) == t0
+            @test first_clock_tick_time(Clock(dt), t0) == t0
+        end
+    end
 end

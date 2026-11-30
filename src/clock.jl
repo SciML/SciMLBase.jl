@@ -282,16 +282,22 @@ When `dt` is rational and `T`, `t0` and `phase` are integers, rationals or
 floating-point numbers, the tick times are computed in `Rational{BigInt}`, with
 floating-point values converted exactly, and rounded once to the nearest value of
 `T`. Ticks of different schedules that coincide mathematically are then equal.
-Otherwise `t0 + phase` is computed in the promoted type of `dt` and `T`, and the
-tick is `convert(T, (t0 + phase) + k * dt)`. The type of the returned schedule is
+Otherwise `t0 + phase` is computed in the promoted type of `T`, `t0` and `phase`
+and converted to the promoted type of `dt` and `T`, and the tick is
+`convert(T, (t0 + phase) + k * dt)`. When `phase` is zero, the first tick is
+`convert(T, t0)`. The type of the returned schedule is
 [`periodic_schedule_type(T, typeof(phase), typeof(dt))`](@ref periodic_schedule_type).
 """
 function periodic_schedule(::Type{T}, t0, phase, dt) where {T}
     S = periodic_schedule_type(T, typeof(phase), typeof(dt))
     return if _exact_ticks(T, typeof(phase), typeof(dt))
-        S((_exact(t0) + _exact(phase), _exact(dt)))
+        origin = _exact(t0) + _exact(phase)
+        S((origin, _exact(dt), iszero(phase) ? convert(T, t0) : _round_exact(T, origin)))
     else
-        S((t0 + phase, dt))
+        O = fieldtype(S, 1)
+        P = promote_type(T, typeof(t0), typeof(phase))
+        origin = convert(O, convert(P, t0) + convert(P, phase))
+        S((origin, dt, iszero(phase) ? convert(T, t0) : convert(T, origin)))
     end
 end
 
@@ -303,8 +309,8 @@ Return the type of [`periodic_schedule`](@ref) for the time type `T`, the phase
 type `Ph` and the period type `D`.
 """
 function periodic_schedule_type(::Type{T}, ::Type{Ph}, ::Type{D}) where {T, Ph, D}
-    return _exact_ticks(T, Ph, D) ? Tuple{Rational{BigInt}, Rational{BigInt}} :
-        Tuple{promote_type(D, T), D}
+    return _exact_ticks(T, Ph, D) ? Tuple{Rational{BigInt}, Rational{BigInt}, T} :
+        Tuple{promote_type(D, T), D, T}
 end
 
 # public
@@ -315,8 +321,8 @@ Return the tick with index `k ≥ 0` of a [`periodic_schedule`](@ref) as a value
 the time type `T`.
 """
 function periodic_tick_time(::Type{T}, schedule, k) where {T}
-    origin, period = schedule
-    return _round_exact(T, iszero(k) ? origin : origin + k * period)
+    origin, period, first = schedule
+    return iszero(k) ? convert(T, first) : _round_exact(T, origin + k * period)
 end
 
 # Tick with index `k ≥ 0` of a periodic clock. A clock with zero phase ticks at `t0`
@@ -327,7 +333,6 @@ function _periodic_tick_time(c::PeriodicClock, t0, k, ::Type{T} = typeof(float(t
         k == 0 || throw(ArgumentError("the tick times of $c with index > 1 are undefined, since its period is not set"))
         dt = 0 // 1
     end
-    k == 0 && iszero(c.phase) && return convert(T, t0)
     return periodic_tick_time(T, periodic_schedule(T, t0, c.phase, dt), k)
 end
 
@@ -409,7 +414,8 @@ time series stored on the solution, and continuous clocks index directly into
 function canonicalize_indexed_clock(ic::IndexedClock, sol::AbstractTimeseriesSolution)
     c = ic.clock
     return if c isa PeriodicClock
-        _periodic_tick_time.(Ref(c), sol.prob.tspan[1], ic.idx .- 1, eltype(sol.t))
+        T = eltype(sol.t)
+        _periodic_tick_time.(Ref(c), sol.prob.tspan[1], ic.idx .- 1, T <: Integer ? float(T) : T)
     elseif c isa SolverStepClock
         ssc_idx = findfirst(eachindex(sol.discretes)) do i
             !isa(sol.discretes[i].t, AbstractRange)
