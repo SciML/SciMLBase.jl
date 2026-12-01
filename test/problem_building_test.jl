@@ -371,16 +371,13 @@ end
     @test sccprob isa SCCNonlinearProblem{SVector{3, Float64}}
     @test state_values(sccprob) isa SVector{3, Float64}
     @test sccprob.p === prob1.p === prob2.p === prob3.p
-    @test sccprob.u0 == state_values(sccprob)
-    @test sccprob.u0 isa SVector{3, Float64}
-
-    @test_throws ArgumentError NonlinearProblem(sccprob)
+    @test sccprob.u0 === SA[1.0, 0.0, 1.0]
 
     sccprob2 = @inferred remake(sccprob; u0 = SA[2.0, 1.0, 2.0])
     @test !SciMLBase.isinplace(sccprob2)
     @test sccprob2 isa SCCNonlinearProblem{SVector{3, Float64}}
     @test state_values(sccprob2) isa SVector{3, Float64}
-    @test sccprob2.u0 == state_values(sccprob2)
+    @test sccprob2.u0 === SA[2.0, 1.0, 2.0]
 
     @test_throws ArgumentError NonlinearProblem(sccprob)
     @test_throws ArgumentError SciMLBase.ImmutableNonlinearProblem(sccprob)
@@ -417,6 +414,32 @@ end
     linscc = SCCNonlinearProblem((linprob,), (Returns(nothing),))
     @test linscc.u0 === nothing
     @test_throws ArgumentError NonlinearProblem(linscc)
+end
+
+@testset "SCCNonlinearProblem u0 skips blocks without a guess ($order, $container)" for order in (:linear_first, :nonlinear_first),
+        container in (Tuple, Vector)
+
+    f(u, p) = u .- p
+    p = [3.0]
+    nlprob = NonlinearProblem(f, [1.0, 2.0], p)
+    linprob = LinearProblem([2.0;;], [4.0])
+    blocks = order === :linear_first ? (linprob, nlprob) : (nlprob, linprob)
+    probs = container === Tuple ? blocks : Any[blocks...]
+    sccprob = SCCNonlinearProblem(probs, map(_ -> Returns(nothing), probs), p, true)
+    nlidx = order === :linear_first ? 2 : 1
+
+    @test sccprob.u0 == [1.0, 2.0]
+    @test sccprob.u0 isa Vector{Float64}
+
+    set_state!(sccprob, 7.0, 1)
+    @test sccprob.u0 == [7.0, 2.0]
+    @test sccprob.probs[nlidx].u0 == [7.0, 2.0]
+    @test_throws BoundsError set_state!(sccprob, 7.0, 3)
+
+    sccprob2 = remake(sccprob; u0 = [9.0, 8.0])
+    @test sccprob2.u0 == [9.0, 8.0]
+    @test sccprob2.probs[nlidx].u0 == [9.0, 8.0]
+    @test sccprob2.probs[3 - nlidx] === linprob
 end
 
 @testset "SCCNonlinearProblem remake preserves Vector container eltype" begin

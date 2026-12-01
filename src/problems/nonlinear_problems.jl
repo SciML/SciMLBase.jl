@@ -461,9 +461,9 @@ updates the values of prob.probs[i] using the previous solutions `sols[i-1]`
 and below.
 
 The problem has no state of its own: `prob.u0` returns `state_values(prob)`, a new
-array concatenating the `u0` of each problem in `probs` (or `nothing` when no
-problem in `probs` has an initial guess), so mutating it does not modify the
-problem. Use `set_state!` or `remake` instead. There is no single residual
+array concatenating, in order, the `u0` of each problem in `probs` that has one
+(or `nothing` when no problem in `probs` has an initial guess), so mutating it does
+not modify the problem. Use `set_state!` or `remake` instead. There is no single residual
 function, so `NonlinearProblem(prob)` and `ImmutableNonlinearProblem(prob)` throw
 an `ArgumentError`; `remake(prob; ...)` returns an `SCCNonlinearProblem`.
 
@@ -575,28 +575,20 @@ mutable struct SCCNonlinearProblem{
             probs::P, funs::E, f::F, pobj::Par,
             alias::Palias
         ) where {P, E, F <: NonlinearFunction, Par, Palias}
-        init = state_values(first(probs))
-        has_no_u0 = init === nothing
-        if has_no_u0
-            # In this case, all of `probs` are `LinearProblem`
-            @assert first(probs) isa LinearProblem
-            init = first(probs).A
-        end
-        init = _scc_empty_state(init)
-        if has_no_u0
-            uType = Nothing
-        else
-            u0 = mapreduce(
-                state_values, vcat, probs; init
-            )
-            uType = typeof(u0)
-        end
+        uType = typeof(_scc_state_values(probs))
         return new{uType, false, P, E, F, Par, Palias}(probs, funs, f, pobj, alias)
     end
 end
 
 _scc_empty_state(init) = similar(init, 0)
 _scc_empty_state(init::SVector) = SVector{0, eltype(init)}()
+
+_scc_append_state(::Nothing, ::Nothing) = nothing
+_scc_append_state(acc, ::Nothing) = acc
+_scc_append_state(::Nothing, u) = vcat(_scc_empty_state(u), u)
+_scc_append_state(acc, u) = vcat(acc, u)
+
+_scc_state_values(probs) = mapfoldl(state_values, _scc_append_state, probs; init = nothing)
 
 function SCCNonlinearProblem(
         probs, explicitfuns!, parameter_object = nothing,
@@ -631,18 +623,14 @@ end
 function SymbolicIndexingInterface.parameter_values(prob::SCCNonlinearProblem)
     return prob.p
 end
-function SymbolicIndexingInterface.state_values(prob::SCCNonlinearProblem{Nothing})
-    return nothing
-end
 function SymbolicIndexingInterface.state_values(prob::SCCNonlinearProblem{T}) where {T}
-    init = state_values(first(prob.probs))
-    init = _scc_empty_state(init)
-    return mapreduce(state_values, vcat, prob.probs; init)::T
+    return _scc_state_values(prob.probs)::T
 end
 
 function SymbolicIndexingInterface.set_state!(prob::SCCNonlinearProblem, val, idx)
     for scc in prob.probs
         svals = state_values(scc)
+        svals === nothing && continue
         checkbounds(Bool, svals, idx) && return set_state!(scc, val, idx)
         idx -= length(svals)
     end

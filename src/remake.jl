@@ -1554,8 +1554,10 @@ end
 function scc_update_subproblems(probs::Vector, newu0, newp, parameters_alias)
     offset = Ref(0)
     out = map(probs) do subprob
+        svals = state_values(subprob)
+        svals === nothing && return subprob
         # N should be inferred if `prob` and `subprob.u0` are type-stable.
-        N = length(state_values(subprob))
+        N = length(svals)
         _u0 = _scc_state_slice(newu0, offset[], Val(N))
         subprob = if parameters_alias === Val(true)
             remake(subprob; u0 = _u0, p = newp)
