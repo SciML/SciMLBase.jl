@@ -244,11 +244,8 @@ function ODEProblem(f::AbstractODEFunction, u0, tspan, args...; kwargs...)
     return ODEProblem{isinplace(f)}(f, u0, tspan, args...; kwargs...)
 end
 
-# In-place `SplitFunction` evaluation needs a temporary buffer (`_func_cache`).
-# `SplitODEProblem` always allocates it from `u0`; bare `ODEProblem(sf, u0, tspan)`
-# must do the same so `f(du,u,p,t)` does not call `get_tmp(nothing, du)`.
-# The buffer must be a copy: `DiffCache(u0)` keeps the passed array itself as the
-# primary buffer, so `f(du,u,p,t)` would evaluate `f1` into `u0`'s memory.
+# An in-place split function with a state needs a scratch buffer.
+# DiffCache retains its input array, so pass a copy to keep the state independent.
 function ODEProblem(f::SplitFunction, u0, tspan, args...; kwargs...)
     iip = isinplace(f)
     if iip && f._func_cache === nothing && u0 !== nothing

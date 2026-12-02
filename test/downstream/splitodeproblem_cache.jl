@@ -1,4 +1,5 @@
 using OrdinaryDiffEq, Test
+using SciMLBase: successful_retcode
 
 # https://github.com/SciML/OrdinaryDiffEq.jl/issues/2719
 
@@ -31,3 +32,20 @@ sol_split = solve(prob_split, Rodas5P())
 
 #tests
 @test sol_split == sol
+
+@testset "Solve-time initial state for a split ODE" begin
+    f1! = (du, u, p, t) -> (du .= 2 .* u)
+    f2! = (du, u, p, t) -> (du .= u)
+    tspan = (0.0, 0.5)
+    for prob in (
+            ODEProblem(SplitFunction{true}(f1!, f2!), nothing, tspan),
+            SplitODEProblem(f1!, f2!, nothing, tspan),
+        )
+        @testset "$(typeof(prob.problem_type))" begin
+            sol = solve(prob, Tsit5(); u0 = [1.0, 2.0], abstol = 1.0e-10, reltol = 1.0e-10)
+            @test successful_retcode(sol)
+            @test sol.t[end] == last(tspan)
+            @test sol.u[end] ≈ exp(1.5) .* [1.0, 2.0]
+        end
+    end
+end

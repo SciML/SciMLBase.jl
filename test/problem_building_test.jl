@@ -100,16 +100,35 @@ end
 end
 
 @testset "SplitFunction without a state" begin
-    f! = (du, u, p, t) -> nothing
+    f1! = (du, u, p, t) -> (du .= 2 .* u)
+    f2! = (du, u, p, t) -> (du .= u)
+    tspan = (0.0, 1.0)
     for build in (ODEProblem, SplitODEProblem)
         @testset "$build" begin
-            prob = build(SplitFunction{true}(f!, f!), nothing, (0.0, 1.0))
+            prob = build(SplitFunction{true}(f1!, f2!), nothing, tspan)
             @test prob.u0 === nothing
             @test prob.f._func_cache === nothing
             @test isinplace(prob)
 
+            @testset "Remake with an initial state" begin
+                u0 = [1.0, 2.0]
+                remade = remake(prob; u0)
+                @test remade.problem_type === prob.problem_type
+                du = similar(u0)
+                remade.f(du, remade.u0, remade.p, first(tspan))
+                @test du == [3.0, 6.0]
+                @test u0 == [1.0, 2.0]
+                @test remade.u0 == [1.0, 2.0]
+            end
+
+            cache = zeros(2)
+            cached_prob = build(
+                SplitFunction{true}(f1!, f2!; _func_cache = cache), nothing, tspan
+            )
+            @test remake(cached_prob; u0 = [1.0, 2.0]).f._func_cache === cache
+
             u0 = Dict(:x => 1.0)
-            prob = build(SplitFunction{true}(f!, f!), u0, (0.0, 1.0))
+            prob = build(SplitFunction{true}(f1!, f2!), u0, tspan)
             @test prob.f._func_cache !== u0
             prob.f._func_cache[:x] = 2.0
             @test u0[:x] == 1.0
