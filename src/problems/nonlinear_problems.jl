@@ -467,10 +467,10 @@ not modify the problem. Use `set_state!` or `remake` instead. There is no single
 function, so `NonlinearProblem(prob)` and `ImmutableNonlinearProblem(prob)` throw
 an `ArgumentError`; `remake(prob; ...)` returns an `SCCNonlinearProblem`.
 
-If any block has no initial guess, the symbolic index provider for the problem must
-index only variables with initial guesses, in the order of the concatenated state
-vector. Symbolic state access and symbolic `u0` maps in `remake` require these
-compact indices.
+If any block has no initial guess, symbolic access to the SCC's guesses and symbolic
+`u0` maps in `remake` require compact indices covering the concatenated guesses in
+block order. Accessors called with a separate state buffer use the provider's indices
+for that buffer.
 
 !!! warning
     For the purposes of differentiation, it's assumed that `explictfuns!` does
@@ -636,20 +636,31 @@ function SymbolicIndexingInterface.state_values(prob::SCCNonlinearProblem{T}) wh
     return _scc_state_values(prob.probs)::T
 end
 
-function _scc_check_symbolic_state_layout(prob::SCCNonlinearProblem)
-    has_sys(prob.f) || return
-    any(block -> state_values(block) === nothing, prob.probs) || return
-    u0 = state_values(prob)
-    nstates = u0 === nothing ? 0 : length(u0)
+function _scc_symbolic_state_layout_matches(prob::SCCNonlinearProblem, provider)
+    has_sys(provider) || return true
+    any(block -> state_values(block) === nothing, prob.probs) || return true
+    nstates = sum(prob.probs) do block
+        u0 = state_values(block)
+        return u0 === nothing ? 0 : length(u0)
+    end
+    receiver = prob.f
+    compare_indices = has_sys(receiver) && receiver.sys !== provider.sys
     indices = BitSet()
-    for sym in variable_symbols(prob)
-        index = variable_index(prob, sym)
+    for sym in variable_symbols(provider)
+        index = variable_index(provider, sym)
+        if compare_indices && !isequal(variable_index(receiver, sym), index)
+            return false
+        end
         for i in (index isa AbstractArray ? index : (index,))
-            i isa Integer && 1 <= i <= nstates || throw(_scc_symbolic_state_layout_error())
+            i isa Integer && 1 <= i <= nstates || return false
             push!(indices, i)
         end
     end
-    length(indices) == nstates || throw(_scc_symbolic_state_layout_error())
+    return length(indices) == nstates
+end
+
+function _scc_check_symbolic_state_layout(prob::SCCNonlinearProblem, provider = prob.f)
+    _scc_symbolic_state_layout_matches(prob, provider) || throw(_scc_symbolic_state_layout_error())
     return
 end
 
@@ -660,22 +671,61 @@ function _scc_symbolic_state_layout_error()
     )
 end
 
-function _scc_uses_symbolic_state(prob, sym)
-    if symbolic_type(sym) != NotSymbolic()
-        return !is_parameter(prob, sym)
+function _scc_uses_symbolic_state(provider, sym, include_observed)
+    kind = symbolic_type(sym)
+    if kind != NotSymbolic()
+        is_variable(provider, sym) && return true
+        is_parameter(provider, sym) && return false
+        if kind == ArraySymbolic()
+            return _scc_uses_symbolic_state(provider, collect(sym), include_observed)
+        end
+        return include_observed && is_observed(provider, sym)
     end
     return sym isa Union{AbstractArray, Tuple, NamedTuple} &&
-        any(s -> _scc_uses_symbolic_state(prob, s), sym)
+        any(s -> _scc_uses_symbolic_state(provider, s, include_observed), sym)
+end
+
+function _scc_is_parameter_expression(provider, sym)
+    kind = symbolic_type(sym)
+    if kind == NotSymbolic()
+        return sym isa Union{AbstractArray, Tuple, NamedTuple} &&
+            all(s -> _scc_is_parameter_expression(provider, s), sym)
+    end
+    is_variable(provider, sym) && return false
+    is_parameter(provider, sym) && return true
+    if kind == ArraySymbolic()
+        return _scc_is_parameter_expression(provider, collect(sym))
+    end
+    is_observed(provider, sym) || return false
+    # SymbolCache can generate a parameter evaluator even when the expression uses state.
+    return !(provider.sys isa SymbolCache) ||
+        !(ContinuousTimeseries() in get_all_timeseries_indexes(provider, sym))
 end
 
 function SymbolicIndexingInterface.getsym(prob::SCCNonlinearProblem, sym)
-    _scc_uses_symbolic_state(prob, sym) && _scc_check_symbolic_state_layout(prob)
-    return invoke(getsym, Tuple{Any, Any}, prob, sym)
+    provider = prob.f
+    getter = getsym(provider, sym)
+    has_sys(provider) && _scc_uses_symbolic_state(provider, sym, true) || return getter
+    uses_variables = _scc_uses_symbolic_state(provider, sym, false)
+    return function (receiver, args...)
+        if receiver isa SCCNonlinearProblem &&
+                !(receiver isa SCCNonlinearProblem{Nothing} && !uses_variables) &&
+                !_scc_symbolic_state_layout_matches(receiver, provider)
+            _scc_is_parameter_expression(provider, sym) || throw(_scc_symbolic_state_layout_error())
+            return getp(provider, sym)(receiver, args...)
+        end
+        return getter(receiver, args...)
+    end
 end
 
 function SymbolicIndexingInterface.setsym(prob::SCCNonlinearProblem, sym)
-    _scc_uses_symbolic_state(prob, sym) && _scc_check_symbolic_state_layout(prob)
-    return invoke(setsym, Tuple{Any, Any}, prob, sym)
+    provider = prob.f
+    setter = setsym(provider, sym)
+    has_sys(provider) && _scc_uses_symbolic_state(provider, sym, false) || return setter
+    return function (receiver, val)
+        receiver isa SCCNonlinearProblem && _scc_check_symbolic_state_layout(receiver, provider)
+        return setter(receiver, val)
+    end
 end
 
 function SymbolicIndexingInterface.set_state!(prob::SCCNonlinearProblem, val, idx)

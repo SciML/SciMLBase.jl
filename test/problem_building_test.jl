@@ -458,12 +458,19 @@ end
 
     @testset "Symbolic state indices" begin
         nlprob = NonlinearProblem(f, [7.0, 8.0], p)
-        full = SCCNonlinearProblem(
-            (linprob, nlprob), funs, p, true; sys = SymbolCache([:l, :x, :y], [:p])
+        sys = SymbolCache([:l, :x, :y], [:p])
+        guessful = SCCNonlinearProblem(
+            (remake(linprob; u0 = [6.0]), nlprob), funs, p, true; sys
         )
+        get_x = getsym(guessful, :x)
+        set_x! = setsym(guessful, :x)
+        set_pair! = setsym(guessful, (1, :x))
+        full = remake(guessful; probs = (linprob, nlprob))
         @test full.u0 == [7.0, 8.0]
         @test getsym(full, 1)(full) == 7.0
         @test full.ps[:p] == 2.0
+        @test getsym(full, :(2p))(full) == 4.0
+        @test_throws ArgumentError getsym(full, :(2x))(full)
         @test_throws ArgumentError full[:x]
         @test_throws ArgumentError full[:x] = 99.0
         @test_throws ArgumentError full[:l] = 99.0
@@ -474,12 +481,33 @@ end
         @test nlprob.u0 == [7.0, 8.0]
         @test remake(full; u0 = [9.0, 10.0]).u0 == [9.0, 10.0]
 
+        @test get_x(guessful) == 7.0
+        @test_throws ArgumentError get_x(full)
+        @test_throws ArgumentError set_x!(full, 99.0)
+        @test nlprob.u0 == [7.0, 8.0]
+        @test_throws ArgumentError set_pair!(full, (90.0, 99.0))
+        @test nlprob.u0 == [7.0, 8.0]
+
+        buf = [6.0, 7.0, 8.0]
+        @test getsym(full, :x)(buf) == 7.0
+        @test begin
+            setsym(full, :x)(buf, 99.0)
+            buf == [6.0, 99.0, 8.0]
+        end
+
+        guessless = SCCNonlinearProblem((linprob,), (Returns(nothing),), p, true; sys)
+        @test getsym(guessless, :(2p))(guessless) == 4.0
+
         compact_nlprob = NonlinearProblem(f, [7.0, 8.0], p)
         compact = SCCNonlinearProblem(
             (linprob, compact_nlprob), funs, p, true; sys = SymbolCache([:x, :y], [:p])
         )
         @test compact[:x] == 7.0
         @test compact[:y] == 8.0
+        @test getsym(compact, :(x + p))(compact) == 9.0
+        @test_throws ArgumentError get_x(compact)
+        @test_throws ArgumentError set_x!(compact, 99.0)
+        @test compact_nlprob.u0 == [7.0, 8.0]
         compact[:x] = 11.0
         @test compact_nlprob.u0 == [11.0, 8.0]
         @test remake(compact; u0 = Dict(:x => 12.0)).u0 == [12.0, 8.0]
