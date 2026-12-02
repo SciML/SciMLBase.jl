@@ -442,6 +442,80 @@ end
     @test sccprob2.probs[3 - nlidx] === linprob
 end
 
+struct SCCLinearTestSystem{C}
+    cache::C
+end
+SymbolicIndexingInterface.symbolic_container(sys::SCCLinearTestSystem) = sys.cache
+function SciMLBase.get_new_A_b(::SCCLinearTestSystem, f, p, A, b; kwargs...)
+    return f.update_Ab(A, b, p)
+end
+
+@testset "SCCNonlinearProblem mixed layouts and constructor inference" begin
+    f(u, p) = u .- p
+    p = [2.0]
+    linprob = LinearProblem([2.0;;], [4.0], p)
+    funs = (Returns(nothing), Returns(nothing))
+
+    @testset "Symbolic state indices" begin
+        nlprob = NonlinearProblem(f, [7.0, 8.0], p)
+        full = SCCNonlinearProblem(
+            (linprob, nlprob), funs, p, true; sys = SymbolCache([:l, :x, :y], [:p])
+        )
+        @test full.u0 == [7.0, 8.0]
+        @test getsym(full, 1)(full) == 7.0
+        @test full.ps[:p] == 2.0
+        @test_throws ArgumentError full[:x]
+        @test_throws ArgumentError full[:x] = 99.0
+        @test_throws ArgumentError full[:l] = 99.0
+        @test_throws ArgumentError getsym(full, :x)(full)
+        @test_throws ArgumentError setsym(full, :x)(full, 99.0)
+        @test_throws ArgumentError full[(2, :x)] = (90.0, 99.0)
+        @test_throws ArgumentError remake(full; u0 = [:x => 99.0])
+        @test nlprob.u0 == [7.0, 8.0]
+        @test remake(full; u0 = [9.0, 10.0]).u0 == [9.0, 10.0]
+
+        compact_nlprob = NonlinearProblem(f, [7.0, 8.0], p)
+        compact = SCCNonlinearProblem(
+            (linprob, compact_nlprob), funs, p, true; sys = SymbolCache([:x, :y], [:p])
+        )
+        @test compact[:x] == 7.0
+        @test compact[:y] == 8.0
+        compact[:x] = 11.0
+        @test compact_nlprob.u0 == [11.0, 8.0]
+        @test remake(compact; u0 = Dict(:x => 12.0)).u0 == [12.0, 8.0]
+        @test compact_nlprob.u0 == [11.0, 8.0]
+    end
+
+    @testset "Aliased parameter updates ($container)" for container in (Tuple, Vector)
+        update_Ab = (A, b, p) -> (b[1] = 2p[1]; (A, b))
+        linear_f = SciMLBase.SymbolicLinearInterface(;
+            update_Ab, sys = SCCLinearTestSystem(SymbolCache([:l], [:p])),
+            observed = nothing, metadata = nothing
+        )
+        linear = LinearProblem([2.0;;], [4.0], p; f = linear_f)
+        nonlinear = NonlinearProblem(f, [7.0, 8.0], p)
+        blocks = container === Tuple ? (linear, nonlinear) : [linear, nonlinear]
+        sccprob = SCCNonlinearProblem(blocks, funs, p, true)
+        newp = [5.0]
+
+        for updates in ((; p = newp), (; p = newp, u0 = [9.0, 10.0]))
+            updated = remake(sccprob; updates...)
+            @test updated.p === newp
+            @test all(block -> block.p === newp, updated.probs)
+            @test updated.probs[1].b == [10.0]
+            @test updated.u0 == get(updates, :u0, [7.0, 8.0])
+        end
+        @test linear.b == [4.0]
+        @test remake(sccprob; u0 = [9.0, 10.0]).probs[1] === linear
+    end
+
+    @testset "Homogeneous vector constructor" begin
+        blocks = [NonlinearProblem(f, [7.0, 8.0], p), NonlinearProblem(f, [9.0], p)]
+        @test (@inferred SCCNonlinearProblem(blocks, collect(funs), p, Val(true))).u0 ==
+            [7.0, 8.0, 9.0]
+    end
+end
+
 @testset "SCCNonlinearProblem remake preserves Vector container eltype" begin
     f(u, p) = [u[1]^2 - p[1]]
     p = [2.0]

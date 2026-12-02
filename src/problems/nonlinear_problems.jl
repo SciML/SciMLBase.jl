@@ -467,6 +467,11 @@ not modify the problem. Use `set_state!` or `remake` instead. There is no single
 function, so `NonlinearProblem(prob)` and `ImmutableNonlinearProblem(prob)` throw
 an `ArgumentError`; `remake(prob; ...)` returns an `SCCNonlinearProblem`.
 
+If any block has no initial guess, the symbolic index provider for the problem must
+index only variables with initial guesses, in the order of the concatenated state
+vector. Symbolic state access and symbolic `u0` maps in `remake` require these
+compact indices.
+
 !!! warning
     For the purposes of differentiation, it's assumed that `explictfuns!` does
     not modify tunable parameters!
@@ -588,7 +593,11 @@ _scc_append_state(acc, ::Nothing) = acc
 _scc_append_state(::Nothing, u) = vcat(_scc_empty_state(u), u)
 _scc_append_state(acc, u) = vcat(acc, u)
 
-_scc_state_values(probs) = mapfoldl(state_values, _scc_append_state, probs; init = nothing)
+function _scc_state_values(probs)
+    first_state = state_values(first(probs))
+    init = first_state === nothing ? nothing : _scc_empty_state(first_state)
+    return mapfoldl(state_values, _scc_append_state, probs; init)
+end
 
 function SCCNonlinearProblem(
         probs, explicitfuns!, parameter_object = nothing,
@@ -625,6 +634,48 @@ function SymbolicIndexingInterface.parameter_values(prob::SCCNonlinearProblem)
 end
 function SymbolicIndexingInterface.state_values(prob::SCCNonlinearProblem{T}) where {T}
     return _scc_state_values(prob.probs)::T
+end
+
+function _scc_check_symbolic_state_layout(prob::SCCNonlinearProblem)
+    has_sys(prob.f) || return
+    any(block -> state_values(block) === nothing, prob.probs) || return
+    u0 = state_values(prob)
+    nstates = u0 === nothing ? 0 : length(u0)
+    indices = BitSet()
+    for sym in variable_symbols(prob)
+        index = variable_index(prob, sym)
+        for i in (index isa AbstractArray ? index : (index,))
+            i isa Integer && 1 <= i <= nstates || throw(_scc_symbolic_state_layout_error())
+            push!(indices, i)
+        end
+    end
+    length(indices) == nstates || throw(_scc_symbolic_state_layout_error())
+    return
+end
+
+function _scc_symbolic_state_layout_error()
+    return ArgumentError(
+        "Symbolic state indices for an SCCNonlinearProblem with guessless blocks " *
+            "must cover the compact initial state vector in block order."
+    )
+end
+
+function _scc_uses_symbolic_state(prob, sym)
+    if symbolic_type(sym) != NotSymbolic()
+        return !is_parameter(prob, sym)
+    end
+    return sym isa Union{AbstractArray, Tuple, NamedTuple} &&
+        any(s -> _scc_uses_symbolic_state(prob, s), sym)
+end
+
+function SymbolicIndexingInterface.getsym(prob::SCCNonlinearProblem, sym)
+    _scc_uses_symbolic_state(prob, sym) && _scc_check_symbolic_state_layout(prob)
+    return invoke(getsym, Tuple{Any, Any}, prob, sym)
+end
+
+function SymbolicIndexingInterface.setsym(prob::SCCNonlinearProblem, sym)
+    _scc_uses_symbolic_state(prob, sym) && _scc_check_symbolic_state_layout(prob)
+    return invoke(setsym, Tuple{Any, Any}, prob, sym)
 end
 
 function SymbolicIndexingInterface.set_state!(prob::SCCNonlinearProblem, val, idx)

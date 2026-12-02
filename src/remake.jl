@@ -1551,11 +1551,13 @@ function _scc_state_slice(newu0::SVector, offset, ::Val{N}) where {N}
     return SVector{N, eltype(newu0)}(values)
 end
 
-function scc_update_subproblems(probs::Vector, newu0, newp, parameters_alias)
+function scc_update_subproblems(probs::Vector, newu0, newp, parameters_alias, update_p)
     offset = Ref(0)
     out = map(probs) do subprob
         svals = state_values(subprob)
-        svals === nothing && return subprob
+        if svals === nothing
+            return update_p ? remake(subprob; p = newp) : subprob
+        end
         # N should be inferred if `prob` and `subprob.u0` are type-stable.
         N = length(svals)
         _u0 = _scc_state_slice(newu0, offset[], Val(N))
@@ -1575,14 +1577,16 @@ function scc_update_subproblems(probs::Vector, newu0, newp, parameters_alias)
     return out
 end
 
-@inline _scc_update_subproblems(newu0, newp, ::Val{P}, offset::Int) where {P} = ()
+@inline _scc_update_subproblems(newu0, newp, ::Val, update_p, offset::Int) = ()
 @inline function _scc_update_subproblems(
-        newu0, newp, ::Val{parameters_alias}, offset::Int,
+        newu0, newp, ::Val{parameters_alias}, update_p, offset::Int,
         subprob, probs...
     ) where {parameters_alias}
     u0 = state_values(subprob)
-    if u0 !== nothing
-        N = length(state_values(subprob))
+    if u0 === nothing
+        subprob = update_p ? remake(subprob; p = newp) : subprob
+    else
+        N = length(u0)
         _u0 = _scc_state_slice(newu0, offset, Val(N))
         if parameters_alias
             subprob = remake(subprob; u0 = _u0, p = newp)
@@ -1594,12 +1598,14 @@ end
 
     return (
         subprob,
-        _scc_update_subproblems(newu0, newp, Val{parameters_alias}(), offset, probs...)...,
+        _scc_update_subproblems(
+            newu0, newp, Val{parameters_alias}(), update_p, offset, probs...
+        )...,
     )
 end
 
-function scc_update_subproblems(probs::Tuple, newu0, newp, ::Val{P}) where {P}
-    return _scc_update_subproblems(newu0, newp, Val{P}(), 0, probs...)
+function scc_update_subproblems(probs::Tuple, newu0, newp, parameters_alias, update_p)
+    return _scc_update_subproblems(newu0, newp, parameters_alias, update_p, 0, probs...)
 end
 
 """
@@ -1627,6 +1633,9 @@ function remake(
     if p !== missing && parameters_alias === Val(false) && probs === missing
         throw(ArgumentError("`parameters_alias` is `false` for the given `SCCNonlinearProblem`. Please provide the subproblems using the keyword `probs` with the parameters updated appropriately in each."))
     end
+    if eltype(u0) <: Pair
+        _scc_check_symbolic_state_layout(prob)
+    end
     newu0, newp = updated_u0_p(prob, u0, p; interpret_symbolicmap, use_defaults)
     if probs === missing
         probs = prob.probs
@@ -1637,8 +1646,9 @@ function remake(
     if sys === missing
         sys = prob.f.sys
     end
-    if u0 !== missing || p !== missing && parameters_alias === Val(true)
-        probs = scc_update_subproblems(probs, newu0, newp, parameters_alias)
+    update_p = p !== missing && parameters_alias === Val(true)
+    if u0 !== missing || update_p
+        probs = scc_update_subproblems(probs, newu0, newp, parameters_alias, update_p)
     end
     f = coalesce(f, prob.f)
     f = remake(f; sys)
