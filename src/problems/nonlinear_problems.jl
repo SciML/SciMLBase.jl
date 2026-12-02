@@ -580,7 +580,16 @@ _scc_empty_state(init) = similar(init, 0)
 _scc_empty_state(init::SVector) = SVector{0, eltype(init)}()
 
 function _scc_state_type(probs)
-    init = state_values(first(probs))
+    block = first(probs)
+    init = state_values(block)
+    if init === nothing
+        @assert block isa LinearProblem
+        return Nothing
+    end
+    return typeof(mapreduce(state_values, vcat, probs; init = _scc_empty_state(init)))
+end
+
+function _scc_steady_state_type(probs)
     has_state = map(b -> state_values(b) !== nothing, probs)
     if !any(has_state)
         all(b -> b isa LinearProblem, probs) || throw(
@@ -590,17 +599,17 @@ function _scc_state_type(probs)
                     "or every block must be a `LinearProblem` with `u0 = nothing`."
             )
         )
-        return Nothing
-    end
-    all(has_state) || throw(
-        ArgumentError(
-            "`probs` mixes blocks with and without an initial state: either every " *
-                "block must provide an initial state or every block must be a " *
-                "`LinearProblem` with `u0 = nothing`. Pass `u0` to each `LinearProblem` " *
-                "block."
+    elseif !all(has_state)
+        throw(
+            ArgumentError(
+                "`probs` mixes blocks with and without an initial state: either every " *
+                    "block must provide an initial state or every block must be a " *
+                    "`LinearProblem` with `u0 = nothing`. Pass `u0` to each `LinearProblem` " *
+                    "block."
+            )
         )
-    )
-    return typeof(mapreduce(state_values, vcat, probs; init = _scc_empty_state(init)))
+    end
+    return _scc_state_type(probs)
 end
 
 function SCCNonlinearProblem(
@@ -701,7 +710,7 @@ struct SCCSteadyStateProblem{
             probs::P, funs::E, f::F, pobj::Par,
             alias::Palias
         ) where {P, E, F <: NonlinearFunction, Par, Palias}
-        uType = _scc_state_type(probs)
+        uType = _scc_steady_state_type(probs)
         return new{uType, false, P, E, F, Par, Palias}(probs, funs, f, pobj, alias)
     end
 end

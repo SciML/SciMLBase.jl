@@ -178,22 +178,26 @@ end
         end
     end
 
-    @testset "mixed guess and guess-less blocks" begin
-        for T in (SCCSteadyStateProblem, SCCNonlinearProblem),
-                wrap in (x -> Tuple(x), identity)
-            lin = LinearProblem(Float64[1 0; 0 1], [1.0, 2.0])
-            nl = NonlinearProblem(
-                NonlinearFunction{false}((u, p) -> u .- 3), [3.0], nothing
-            )
-            funs = () -> wrap([Returns(nothing), Returns(nothing)])
-            @test_throws ArgumentError T(wrap([lin, nl]), funs())
-            @test_throws ArgumentError T(wrap([nl, lin]), funs())
+    @testset "initial guesses" begin
+        lin = LinearProblem(Float64[1 0; 0 1], [1.0, 2.0])
+        nl = NonlinearProblem(
+            NonlinearFunction{false}((u, p) -> u .- 3), [3.0], nothing
+        )
+        funs = (Returns(nothing), Returns(nothing))
+        for wrap in (identity, collect)
+            @test state_values(SCCNonlinearProblem(wrap((lin, nl)), wrap(funs))) === nothing
+            for blocks in ((lin, nl), (nl, lin))
+                @test_throws ArgumentError SCCSteadyStateProblem(wrap(blocks), wrap(funs))
+            end
+        end
 
-            linu = LinearProblem(Float64[1 0; 0 1], [1.0, 2.0]; u0 = [0.5, 0.25])
+        linu = LinearProblem(Float64[1 0; 0 1], [1.0, 2.0]; u0 = [0.5, 0.25])
+        for T in (SCCSteadyStateProblem, SCCNonlinearProblem),
+                wrap in (identity, collect)
             for (blocks, expected) in (
-                    ([linu, nl], [0.5, 0.25, 3.0]), ([nl, linu], [3.0, 0.5, 0.25]),
+                    ((linu, nl), [0.5, 0.25, 3.0]), ((nl, linu), [3.0, 0.5, 0.25]),
                 )
-                u = state_values(T(wrap(blocks), funs()))
+                u = state_values(T(wrap(blocks), wrap(funs)))
                 @test u == expected
                 @test eltype(u) == Float64
             end
