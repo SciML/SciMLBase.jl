@@ -751,6 +751,17 @@ function Base.getproperty(prob::_SCCProblem, name::Symbol)
     return getfield(prob, name)
 end
 
+# An `SCCNonlinearProblem` solves as an ordered sequence of block solves, not a
+# single residual, so it has no `u0` and no faithful `NonlinearProblem` conversion.
+function NonlinearProblem(prob::SCCNonlinearProblem)
+    throw(
+        ArgumentError(
+            "an SCCNonlinearProblem cannot be converted to a NonlinearProblem; " *
+                "solve it directly or use its component problems."
+        )
+    )
+end
+
 function SymbolicIndexingInterface.symbolic_container(prob::_SCCProblem)
     return prob.f
 end
