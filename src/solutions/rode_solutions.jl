@@ -178,16 +178,6 @@ function save_discretes!(sol::AbstractRODESolution, t, vals, timeseries_idx)
     return _save_discretes_internal!(disc[timeseries_idx], t, vals)
 end
 
-function get_interpolated_discretes(sol::AbstractRODESolution, t, deriv, continuity)
-    is_parameter_timeseries(sol) == Timeseries() || return nothing
-
-    discs::ParameterTimeseriesCollection = get_parameter_timeseries_collection(sol)
-    interp_discs = map(discs) do partition
-        hold_discrete(partition.u, partition.t, t)
-    end
-    return ParameterTimeseriesCollection(interp_discs, parameter_values(discs))
-end
-
 function SymbolicIndexingInterface.is_parameter_timeseries(::Type{S}) where {
         T1, T2, T3, T4, T5, T6, T7,
         S <: RODESolution{T1, T2, T3, T4, T5, T6, T7, <:ParameterTimeseriesCollection},
