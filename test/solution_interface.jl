@@ -118,6 +118,50 @@ SymbolicIndexingInterface.get_parameter_timeseries_collection(
     @test discrete.u == [[1.0], [2.0]]
 end
 
+struct DiscreteHoldSystem{S, D}
+    symbols::S
+    samples::D
+end
+
+SymbolicIndexingInterface.symbolic_container(sys::DiscreteHoldSystem) = sys.symbols
+function SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
+        ::DiscreteHoldSystem, params, update::Pair
+    )
+    return copy(last(update))
+end
+function SciMLBase.create_parameter_timeseries_collection(sys::DiscreteHoldSystem, params, tspan)
+    return ParameterTimeseriesCollection((sys.samples,), copy(params))
+end
+
+@testset "Holding discrete parameters in integration order" begin
+    symbols = SymbolCache(
+        [:x], [:q], :t;
+        timeseries_parameters = Dict(:q => SymbolicIndexingInterface.ParameterTimeseriesIndex(1, 1))
+    )
+    for (span, times, values, expected) in (
+            ((1.0, 16.0), [1.0, 4.0, 16.0], [2, 5, 7], 5),
+            ((16.0, 1.0), [16.0, 4.0, 1.0], [7, 5, 2], 7),
+            ((16.0, 1.0), [16.0], [7], 7),
+            ((16.0, 1.0), [16.0, 16.0], [2, 5], 5),
+        )
+        sys = DiscreteHoldSystem(symbols, DiffEqArray([[v] for v in values], times))
+        ode = ODEProblem(ODEFunction((u, p, t) -> [1.0]; sys), [0.0], span, [0])
+        rode = RODEProblem(RODEFunction((u, p, t, W) -> [1.0]; sys), [0.0], span, [0])
+        for prob in (ode, rode)
+            sol = SciMLBase.build_solution(prob, nothing, collect(span), [[0.0], [0.0]])
+            @test sol(8.5; idxs = :q) == expected
+            @test sol([8.5]; idxs = :q).u == [expected]
+            @test sol(8.5; idxs = [:q, :x]) == [expected, 0]
+            @test sol(last(times); idxs = :q) == last(values)
+        end
+    end
+    for clock in (nothing, t -> (t, t + 1))
+        saved = (t = [16.0, 1.0], prob = (tspan = clock,))
+        @test SciMLBase._discrete_times_reverse([16.0], saved)
+        @test !SciMLBase._discrete_times_reverse([16.0], (t = [16.0], prob = saved.prob))
+    end
+end
+
 @testset "ODESolution property replacement preserves state metadata" begin
     f = (u, p, t) -> nothing
 
