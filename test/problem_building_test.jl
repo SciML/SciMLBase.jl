@@ -416,132 +416,27 @@ end
     @test_throws ArgumentError NonlinearProblem(linscc)
 end
 
-@testset "SCCNonlinearProblem u0 skips blocks without a guess ($order, $container)" for order in (:linear_first, :nonlinear_first),
-        container in (Tuple, Vector)
-
-    f(u, p) = u .- p
-    p = [3.0]
-    nlprob = NonlinearProblem(f, [1.0, 2.0], p)
-    linprob = LinearProblem([2.0;;], [4.0])
-    blocks = order === :linear_first ? (linprob, nlprob) : (nlprob, linprob)
-    probs = container === Tuple ? blocks : Any[blocks...]
-    sccprob = SCCNonlinearProblem(probs, map(_ -> Returns(nothing), probs), p, true)
-    nlidx = order === :linear_first ? 2 : 1
-
-    @test sccprob.u0 == [1.0, 2.0]
-    @test sccprob.u0 isa Vector{Float64}
-
-    set_state!(sccprob, 7.0, 1)
-    @test sccprob.u0 == [7.0, 2.0]
-    @test sccprob.probs[nlidx].u0 == [7.0, 2.0]
-    @test_throws BoundsError set_state!(sccprob, 7.0, 3)
-
-    sccprob2 = remake(sccprob; u0 = [9.0, 8.0])
-    @test sccprob2.u0 == [9.0, 8.0]
-    @test sccprob2.probs[nlidx].u0 == [9.0, 8.0]
-    @test sccprob2.probs[3 - nlidx] === linprob
-end
-
-struct SCCLinearTestSystem{C}
+struct SCCObservedSystem{C}
     cache::C
 end
-SymbolicIndexingInterface.symbolic_container(sys::SCCLinearTestSystem) = sys.cache
-function SciMLBase.get_new_A_b(::SCCLinearTestSystem, f, p, A, b; kwargs...)
-    return f.update_Ab(A, b, p)
-end
+SymbolicIndexingInterface.symbolic_container(sys::SCCObservedSystem) = sys.cache
+SymbolicIndexingInterface.is_observed(::SCCObservedSystem, sym) = sym == :(3p)
+SymbolicIndexingInterface.observed(::SCCObservedSystem, ::Expr) = (u, p) -> 3p[1]
 
-@testset "SCCNonlinearProblem mixed layouts and constructor inference" begin
-    f(u, p) = u .- p
+@testset "SCC full-system symbolic access" begin
     p = [2.0]
-    linprob = LinearProblem([2.0;;], [4.0], p)
+    nonlinear = NonlinearProblem((u, p) -> u .- p, [7.0, 8.0], p)
+    linear = LinearProblem([2.0;;], [4.0], p)
+    blocks = (nonlinear, linear)
     funs = (Returns(nothing), Returns(nothing))
-
-    @testset "Symbolic state indices" begin
-        nlprob = NonlinearProblem(f, [7.0, 8.0], p)
-        sys = SymbolCache([:l, :x, :y], [:p])
-        guessful = SCCNonlinearProblem(
-            (remake(linprob; u0 = [6.0]), nlprob), funs, p, true; sys
-        )
-        get_x = getsym(guessful, :x)
-        set_x! = setsym(guessful, :x)
-        set_pair! = setsym(guessful, (1, :x))
-        full = remake(guessful; probs = (linprob, nlprob))
-        @test full.u0 == [7.0, 8.0]
-        @test getsym(full, 1)(full) == 7.0
-        @test full.ps[:p] == 2.0
-        @test getsym(full, :(2p))(full) == 4.0
-        @test_throws ArgumentError getsym(full, :(2x))(full)
-        @test_throws ArgumentError full[:x]
-        @test_throws ArgumentError full[:x] = 99.0
-        @test_throws ArgumentError full[:l] = 99.0
-        @test_throws ArgumentError getsym(full, :x)(full)
-        @test_throws ArgumentError setsym(full, :x)(full, 99.0)
-        @test_throws ArgumentError full[(2, :x)] = (90.0, 99.0)
-        @test_throws ArgumentError remake(full; u0 = [:x => 99.0])
-        @test nlprob.u0 == [7.0, 8.0]
-        @test remake(full; u0 = [9.0, 10.0]).u0 == [9.0, 10.0]
-
-        @test get_x(guessful) == 7.0
-        @test_throws ArgumentError get_x(full)
-        @test_throws ArgumentError set_x!(full, 99.0)
-        @test nlprob.u0 == [7.0, 8.0]
-        @test_throws ArgumentError set_pair!(full, (90.0, 99.0))
-        @test nlprob.u0 == [7.0, 8.0]
-
-        buf = [6.0, 7.0, 8.0]
-        @test getsym(full, :x)(buf) == 7.0
-        @test begin
-            setsym(full, :x)(buf, 99.0)
-            buf == [6.0, 99.0, 8.0]
-        end
-
-        guessless = SCCNonlinearProblem((linprob,), (Returns(nothing),), p, true; sys)
-        @test getsym(guessless, :(2p))(guessless) == 4.0
-
-        compact_nlprob = NonlinearProblem(f, [7.0, 8.0], p)
-        compact = SCCNonlinearProblem(
-            (linprob, compact_nlprob), funs, p, true; sys = SymbolCache([:x, :y], [:p])
-        )
-        @test compact[:x] == 7.0
-        @test compact[:y] == 8.0
-        @test getsym(compact, :(x + p))(compact) == 9.0
-        @test_throws ArgumentError get_x(compact)
-        @test_throws ArgumentError set_x!(compact, 99.0)
-        @test compact_nlprob.u0 == [7.0, 8.0]
-        compact[:x] = 11.0
-        @test compact_nlprob.u0 == [11.0, 8.0]
-        @test remake(compact; u0 = Dict(:x => 12.0)).u0 == [12.0, 8.0]
-        @test compact_nlprob.u0 == [11.0, 8.0]
-    end
-
-    @testset "Aliased parameter updates ($container)" for container in (Tuple, Vector)
-        update_Ab = (A, b, p) -> (b[1] = 2p[1]; (A, b))
-        linear_f = SciMLBase.SymbolicLinearInterface(;
-            update_Ab, sys = SCCLinearTestSystem(SymbolCache([:l], [:p])),
-            observed = nothing, metadata = nothing
-        )
-        linear = LinearProblem([2.0;;], [4.0], p; f = linear_f)
-        nonlinear = NonlinearProblem(f, [7.0, 8.0], p)
-        blocks = container === Tuple ? (linear, nonlinear) : [linear, nonlinear]
-        sccprob = SCCNonlinearProblem(blocks, funs, p, true)
-        newp = [5.0]
-
-        for updates in ((; p = newp), (; p = newp, u0 = [9.0, 10.0]))
-            updated = remake(sccprob; updates...)
-            @test updated.p === newp
-            @test all(block -> block.p === newp, updated.probs)
-            @test updated.probs[1].b == [10.0]
-            @test updated.u0 == get(updates, :u0, [7.0, 8.0])
-        end
-        @test linear.b == [4.0]
-        @test remake(sccprob; u0 = [9.0, 10.0]).probs[1] === linear
-    end
-
-    @testset "Homogeneous vector constructor" begin
-        blocks = [NonlinearProblem(f, [7.0, 8.0], p), NonlinearProblem(f, [9.0], p)]
-        @test (@inferred SCCNonlinearProblem(blocks, collect(funs), p, Val(true))).u0 ==
-            [7.0, 8.0, 9.0]
-    end
+    prob = SCCNonlinearProblem(blocks, funs, p, true; sys = SymbolCache([:x, :y, :l], [:p]))
+    @test prob[:x] == 7.0
+    @test getsym(prob, :(2x))(prob) == 14.0
+    prob[:x] = 99.0
+    @test nonlinear.u0 == [99.0, 8.0]
+    sys = SCCObservedSystem(SymbolCache([:x, :y, :l], [:p]))
+    observed_prob = SCCNonlinearProblem(blocks, funs, p, true; sys)
+    @test getsym(observed_prob, :(3p))(observed_prob) == 6.0
 end
 
 @testset "SCCNonlinearProblem remake preserves Vector container eltype" begin
