@@ -49,3 +49,16 @@ sol_split = solve(prob_split, Rodas5P())
         end
     end
 end
+
+@testset "Deferred split initial state after parameter remake" begin
+    f1! = (du, u, p, t) -> (du .= p .* u)
+    f2! = (du, u, p, t) -> (du .= u)
+    u0 = (p, t) -> [p, 2p]
+    tspan = (0.0, 0.5)
+    prob = ODEProblem{true}(SplitFunction{true}(f1!, f2!), u0, tspan, 2.0)
+    remade = remake(prob; p = 3.0)
+    sol = solve(remade, Tsit5(); abstol = 1.0e-10, reltol = 1.0e-10)
+    @test successful_retcode(sol)
+    @test sol.t[end] == last(tspan)
+    @test sol.u[end] ≈ exp(2) .* [3.0, 6.0]
+end

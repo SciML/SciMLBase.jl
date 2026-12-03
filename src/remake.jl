@@ -693,20 +693,15 @@ function _remake_odeproblem(
         end
     end
 
-    constructor = if iip && f isa SplitFunction{true} && f._func_cache === nothing && newu0 !== nothing
-        ODEProblem
-    else
-        ODEProblem{iip}
-    end
     prob = if kwargs === missing
         # Splat as NamedTuples (not the `Pairs` directly) to keep the lowered
         # kwarg merges off the invalidation-prone `merge(::Any, ::Pairs)` path.
-        constructor(
-            f, newu0, tspan, newp, prob.problem_type;
+        ODEProblem{iip}(
+            f, newu0, tspan, newp, prob.problem_type, Val(true);
             (values(prob.kwargs)::NamedTuple)..., (values(_kwargs)::NamedTuple)...
         )
     else
-        constructor(f, newu0, tspan, newp, prob.problem_type; kwargs...)
+        ODEProblem{iip}(f, newu0, tspan, newp, prob.problem_type, Val(true); kwargs...)
     end
 
     u0, p = maybe_eager_initialize_problem(prob, initialization_data, lazy_initialization)
