@@ -805,11 +805,13 @@ function SymbolicIndexingInterface.set_parameter!(prob::_SCCProblem, val, idx)
         prob.parameters_alias === Val(true) && return
     end
     if prob isa SCCSteadyStateProblem && prob.f.sys !== nothing
-        for sym in parameter_symbols(prob)
-            isequal(parameter_index(prob, sym), idx) || continue
+        syms = [sym for sym in parameter_symbols(prob) if isequal(parameter_index(prob, sym), idx)]
+        if !isempty(syms)
             for block in prob.probs
-                is_parameter(block, sym) || continue
-                set_parameter!(block, val, parameter_index(block, sym))
+                indices = unique(parameter_index(block, sym) for sym in syms if is_parameter(block, sym))
+                for i in indices
+                    set_parameter!(block, val, i)
+                end
             end
             return
         end

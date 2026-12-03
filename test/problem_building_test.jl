@@ -384,11 +384,29 @@ end
     @test state_values(sccprob2) isa SVector{3, Float64}
 end
 
+struct MatrixFreeCoefficient end
+(::MatrixFreeCoefficient)(out, u, p, t) = (out .= p[1] .* u)
+Base.similar(::MatrixFreeCoefficient, n::Int) = Vector{Float64}(undef, n)
+
 @testset "SCCNonlinearProblem remake with mixed guesses" begin
     lin = LinearProblem([2.0;;], [4.0])
     nl = NonlinearProblem((u, p) -> u .- 3, [1.0])
     prob = SCCNonlinearProblem((lin, nl), (Returns(nothing), Returns(nothing)))
     @test map(state_values, remake(prob; u0 = [7.0]).probs) == (nothing, [7.0])
+
+    p = [2.0]
+    lin = LinearProblem(MatrixFreeCoefficient(), [4.0], p)
+    nl = NonlinearProblem((u, p) -> u .- p, [1.0], p)
+    prob = SCCNonlinearProblem((lin, nl), (Returns(nothing), Returns(nothing)), p, true)
+    out = zeros(1)
+    lin.A(out, [3.0], p, 0.0)
+    @test out == [6.0]
+    @testset for kwargs in ((;), (; p = [5.0]))
+        remade = remake(prob; u0 = [7.0], kwargs...)
+        @test remade.probs[1] === lin
+        @test state_values(remade.probs[2]) == [7.0]
+        @test remade.probs[2].p === get(kwargs, :p, p)
+    end
 end
 
 @testset "SCCNonlinearProblem remake preserves Vector container eltype" begin

@@ -37,6 +37,25 @@ end
     @test sol.u ≈ [8.0, 9.0]
 end
 
+@testset "SCC steady-state solve with tied parameter names" begin
+    blocks = map((:x, :y), (:a, :shared)) do x, k
+        f = NonlinearFunction{false}((u, p) -> u .- p; sys = SymbolCache([x], [k]))
+        NonlinearProblem(f, [0.0], [2.0])
+    end
+    prob = SCCSteadyStateProblem(
+        blocks, (Returns(nothing), Returns(nothing)), [2.0];
+        sys = SymbolCache([:x, :y], Dict(:a => 1, :shared => 1))
+    )
+    for (name, value) in ((:shared, 8.0), (:a, 5.0))
+        prob.ps[name] = value
+        @test (prob.ps[:a], prob.ps[:shared]) == (value, value)
+        @test (blocks[1].p[1], blocks[2].p[1]) == (value, value)
+        sol = solve(SCCNonlinearProblem(prob))
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ [value, value]
+    end
+end
+
 @testset "SCC steady-state root from replacement guess" begin
     block = NonlinearProblem((u, p) -> u .^ 2 .- p, [1.0], [1.0])
     prob = SCCSteadyStateProblem((block,), (Returns(nothing),), block.p, true)

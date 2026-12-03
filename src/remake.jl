@@ -1552,10 +1552,13 @@ function _scc_state_slice(newu0::SVector, offset, ::Val{N}) where {N}
 end
 
 function _scc_update_subproblem(
-        subprob, newu0, newp, parameters_alias::Bool, seed_linear, offset::Int
+        subprob, newu0, newp, parameters_alias::Bool, guessless_action, offset::Int
     )
     u0 = state_values(subprob)
-    if newu0 === missing || (u0 === nothing && !seed_linear)
+    if u0 === nothing && guessless_action === :preserve
+        return subprob, offset
+    end
+    if newu0 === missing || (u0 === nothing && guessless_action !== :seed)
         if parameters_alias
             subprob = remake(subprob; p = newp)
         end
@@ -1572,12 +1575,12 @@ function _scc_update_subproblem(
 end
 
 function scc_update_subproblems(
-        probs::Vector, newu0, newp, ::Val{parameters_alias}, seed_linear
+        probs::Vector, newu0, newp, ::Val{parameters_alias}, guessless_action
     ) where {parameters_alias}
     offset = Ref(0)
     out = map(probs) do subprob
         subprob, offset[] = _scc_update_subproblem(
-            subprob, newu0, newp, parameters_alias, seed_linear, offset[]
+            subprob, newu0, newp, parameters_alias, guessless_action, offset[]
         )
         return subprob
     end
@@ -1589,23 +1592,23 @@ function scc_update_subproblems(
     return out
 end
 
-@inline _scc_update_subproblems(newu0, newp, ::Val{P}, seed_linear, offset::Int) where {P} = ()
+@inline _scc_update_subproblems(newu0, newp, ::Val{P}, guessless_action, offset::Int) where {P} = ()
 @inline function _scc_update_subproblems(
-        newu0, newp, ::Val{parameters_alias}, seed_linear, offset::Int,
+        newu0, newp, ::Val{parameters_alias}, guessless_action, offset::Int,
         subprob, probs...
     ) where {parameters_alias}
     subprob, offset = _scc_update_subproblem(
-        subprob, newu0, newp, parameters_alias, seed_linear, offset
+        subprob, newu0, newp, parameters_alias, guessless_action, offset
     )
 
     return (
         subprob,
-        _scc_update_subproblems(newu0, newp, Val{parameters_alias}(), seed_linear, offset, probs...)...,
+        _scc_update_subproblems(newu0, newp, Val{parameters_alias}(), guessless_action, offset, probs...)...,
     )
 end
 
-function scc_update_subproblems(probs::Tuple, newu0, newp, ::Val{P}, seed_linear) where {P}
-    return _scc_update_subproblems(newu0, newp, Val{P}(), seed_linear, 0, probs...)
+function scc_update_subproblems(probs::Tuple, newu0, newp, ::Val{P}, guessless_action) where {P}
+    return _scc_update_subproblems(newu0, newp, Val{P}(), guessless_action, 0, probs...)
 end
 
 """
@@ -1626,7 +1629,10 @@ override the values in `probs`. When remaking an `SCCSteadyStateProblem` with re
 blocks, omitting `u0` preserves their guesses even if aliased parameters change.
 For a problem whose blocks are all guess-less
 `LinearProblem`s, a supplied `u0` is split by each block's `size(A, 2)` and becomes
-the blocks' initial guesses. `sys` is the index provider for the full system.
+the blocks' initial guesses. In an `SCCNonlinearProblem` tuple with mixed guesses,
+only the blocks with guesses consume entries from `u0` and receive aliased parameter
+updates. The guess-less blocks retain their identity. `sys` is the index provider for
+the full system.
 """
 function remake(
         prob::_SCCProblem; u0 = missing, p = missing, probs = missing,
@@ -1652,9 +1658,16 @@ function remake(
         sys = prob.f.sys
     end
     if u0 !== missing || p !== missing && parameters_alias === Val(true)
-        seed_linear = u0 !== missing && newu0 !== nothing &&
-            all(b -> b isa LinearProblem && state_values(b) === nothing, probs)
-        probs = scc_update_subproblems(probs, newu0, newp, parameters_alias, seed_linear)
+        guessless_action = if prob isa SCCNonlinearProblem && probs isa Tuple &&
+                any(b -> state_values(b) !== nothing, probs)
+            :preserve
+        elseif u0 !== missing && newu0 !== nothing &&
+                all(b -> b isa LinearProblem && state_values(b) === nothing, probs)
+            :seed
+        else
+            :update_parameters
+        end
+        probs = scc_update_subproblems(probs, newu0, newp, parameters_alias, guessless_action)
     end
     f = coalesce(f, prob.f)
     f = remake(f; sys)
