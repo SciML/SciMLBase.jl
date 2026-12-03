@@ -324,13 +324,14 @@ end
         i -= 1
     end
     t[i] != tval && return i, 0
+    deriv == Val{0} && continuity != :right && return i, i
     lasti = lastindex(t)
     j = i
     while j < lasti && t[j + 1] == tval
         j += 1
     end
     if deriv == Val{0}
-        return i, continuity == :right ? j : i
+        return i, j
     elseif i == j && lasti > 1
         return max(i, 2), 0
     elseif continuity == :right
@@ -351,6 +352,28 @@ end
     return hermite_node_derivative.(Θ, dt, u, du)
 end
 
+@inline has_integer_leaves(::Type{T}) where {T} = T <: Integer
+@inline has_integer_leaves(::Type{<:AbstractArray{T}}) where {T} = has_integer_leaves(T)
+
+# Integer containers cannot hold fractional slopes, so batches of those take this type
+@inline function batch_slope_prototype(id, deriv::D) where {D}
+    if deriv == Val{1} && has_integer_leaves(eltype(id.u)) &&
+            (id isa HermiteInterpolation || id isa BasicInterpolation && id.dense)
+        dt = oneunit(first(id.t) - first(id.t))
+        return hermite_node_derivative(zero(dt / dt), dt, first(id.u), first(id.du))
+    end
+    return nothing
+end
+
+@inline independent_copy(x) = x
+@inline independent_copy(x::AbstractArray) = independent_copy.(x)
+
+# `copyto!` would leave `out` sharing the inner arrays of a nested `du`
+@inline function copy_node_derivative!(out, du)
+    eltype(du) <: Number && return copyto!(out, du)
+    return out .= independent_copy.(du)
+end
+
 function node_derivative(id, tval, k, idxs, ::Type{Val{D}}; typed_slice = true) where {D}
     id.sensitivitymode && error(SENSITIVITY_INTERP_MESSAGE)
     if D == 1 && (id isa HermiteInterpolation || id isa BasicInterpolation && id.dense)
@@ -362,12 +385,9 @@ function node_derivative(id, tval, k, idxs, ::Type{Val{D}}; typed_slice = true) 
             @views @. out = hermite_node_derivative(Θ, dt, u[idxs], du[idxs])
             return out
         end
-        if idxs === nothing
-            return hermite_node_derivative.(Θ, dt, u, du)
-        elseif idxs isa Number
-            return hermite_node_derivative(Θ, dt, u[idxs], du[idxs])
-        end
-        return hermite_node_derivative.(Θ, dt, u[idxs], du[idxs])
+        # Not broadcast here: Julia 1.10 infers `Any` through the recursive method
+        idxs === nothing && return hermite_node_derivative(Θ, dt, u, du)
+        return hermite_node_derivative(Θ, dt, u[idxs], du[idxs])
     elseif D == 1 && id isa ConstantInterpolation
         return interpolant(nothing, id, nothing, id.u[k], id.u[k], idxs, Val{1})
     end
@@ -375,12 +395,14 @@ function node_derivative(id, tval, k, idxs, ::Type{Val{D}}; typed_slice = true) 
 end
 
 function node_derivative!(out, id, tval, k, idxs, ::Type{Val{D}}) where {D}
-    out === nothing && return node_derivative(id, tval, k, idxs, Val{D}; typed_slice = false)
     id.sensitivitymode && error(SENSITIVITY_INTERP_MESSAGE)
-    if D == 1 && (id isa HermiteInterpolation || id isa BasicInterpolation && id.dense)
-        return copyto!(out, idxs === nothing ? id.du[k] : view(id.du[k], idxs))
-    elseif D == 1 && id isa ConstantInterpolation
+    if D == 1 && id isa ConstantInterpolation
         return interpolant!(out, nothing, id, nothing, id.u[k], id.u[k], idxs, Val{1})
+    end
+    out === nothing && return node_derivative(id, tval, k, idxs, Val{D}; typed_slice = false)
+    if D == 1 && (id isa HermiteInterpolation || id isa BasicInterpolation && id.dense)
+        du = idxs === nothing ? id.du[k] : view(id.du[k], idxs)
+        return copy_node_derivative!(out, du)
     end
     return node_derivative_error(id.t[k], D)
 end
@@ -405,12 +427,13 @@ end
         error("Solution interpolation cannot extrapolate past the final timepoint. Either solve on a longer timespan or use the local extrapolation from the integrator interface.")
     tdir * tvals[idx[1]] < tdir * t[1] &&
         error("Solution interpolation cannot extrapolate before the first timepoint. Either start solving earlier or use the local extrapolation from the integrator interface.")
+    slope = batch_slope_prototype(id, deriv)
     if idxs isa Number
-        vals = Vector{eltype(first(u))}(undef, length(tvals))
+        vals = Vector{eltype(slope === nothing ? first(u) : slope)}(undef, length(tvals))
     elseif idxs isa AbstractVector
         vals = Vector{Vector{eltype(first(u))}}(undef, length(tvals))
     else
-        vals = Vector{eltype(u)}(undef, length(tvals))
+        vals = Vector{slope === nothing ? eltype(u) : typeof(slope)}(undef, length(tvals))
     end
     for j in idx
         tval = tvals[j]
@@ -1012,7 +1035,7 @@ end
         T::Type{Val{1}}
     )
     if idxs === nothing
-        out = zero(y₀)
+        out = zeros(eltype(y₀), length(y₀))
     elseif idxs isa Number
         out = zero(eltype(y₀))
     else
@@ -1043,7 +1066,7 @@ end
         T::Type{Val{1}}
     )
     if out === nothing
-        return interpolant(Θ, id, dt, y₀, y₁, idxs, T)
+        return zeros(eltype(y₀), length(idxs))
     else
         @. out = 0
     end

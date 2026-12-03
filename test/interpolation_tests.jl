@@ -352,7 +352,8 @@ end
             @test slice == oop(interval, 1.0, [2, 1], Val{1}, side) == slope[[2, 1]]
             unbuffered_slice = interp(nothing, 1.0, [2, 1], Val{1}, nothing, side)
             @test unbuffered_slice isa Vector{Float64}
-            @test unbuffered_slice == interval(nothing, 1.0, [2, 1], Val{1}, nothing, side)
+            @test unbuffered_slice == interval(nothing, 1.0, [2, 1], Val{1}, nothing, side) ==
+                slope[[2, 1]]
 
             out = zeros(Float32, 2)
             interp(out, 1.0, nothing, Val{1}, nothing, side)
@@ -382,30 +383,51 @@ end
             @test slopes[end] == expected
             @test oop(interp, 1.0, nothing, Val{1}, :right) == expected
         end
+        for idxs in (nothing, [1, 2]), batched in (false, true)
+            out = [[0.0], [0.0]]
+            interp(
+                batched ? [out] : out, batched ? [1.0] : 1.0, idxs, Val{1}, nothing, :right
+            )
+            @test out == expected
+            out[1][1] = 9
+            @test slopes[end] == expected
+        end
     end
 end
 
-@testset "Constant derivatives preserve state shape" begin
+@testset "Hermite derivative batches of integer states" begin
+    for make_interp in (
+            SciMLBase.HermiteInterpolation,
+            (t, u, du) -> SciMLBase.BasicInterpolation(t, u, du, true),
+        )
+        for (state, slope) in ((1, 0.5), ([1, 2], [0.5, 1.5]))
+            interp = make_interp([0.0], [state], [slope])
+            @test oop(interp, 0.0, nothing, Val{1}, :left) == slope
+            @test only(oop(interp, [0.0], nothing, Val{1}, :left).u) == slope
+        end
+        interp = make_interp([0.0], [[1, 2]], [[0.5, 1.5]])
+        @test only(oop(interp, [0.0], 2, Val{1}, :left).u) === 1.5
+        @test only(oop(interp, [0.0], nothing, Val{0}, :left).u) isa Vector{Int}
+    end
+end
+
+@testset "Constant derivatives have one shape at nodes and on intervals" begin
     for state in (5.0, [1.0 2.0; 3.0 4.0])
+        expected = zeros(length(state))
         for (times, time, side) in (
                 ([0.0], 0.0, :left),
                 ([0.0, 1.0, 1.0], 1.0, :right),
                 ([0.0, 1.0, 1.0], 0.5, :left),
             )
             interp = SciMLBase.ConstantInterpolation(times, fill(state, length(times)))
-            expected = zero(state)
             result = oop(interp, time, nothing, Val{1}, side)
-            @test result isa typeof(expected)
+            @test result isa Vector{Float64}
             @test result == expected
-            @test interp(nothing, time, nothing, Val{1}, nothing, side) == expected
-            @test only(oop(interp, [time], nothing, Val{1}, side).u) == expected
+            @test interp(nothing, time, 1, Val{1}, nothing, side) == [0.0]
 
             out = state isa Number ? fill(state) : copy(state)
             interp(out, time, nothing, Val{1}, nothing, side)
-            @test (state isa Number ? out[] : out) == expected
-            batch_out = [copy(state)]
-            interp(batch_out, [time], nothing, Val{1}, nothing, side)
-            @test only(batch_out) == expected
+            @test all(iszero, out)
         end
     end
 end
