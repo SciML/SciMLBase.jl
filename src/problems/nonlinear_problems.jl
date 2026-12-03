@@ -458,10 +458,10 @@ p_n &= g_n(u,p) & f_n(u_n,…,u_3,u_2,u_1,p_n) &= 0 \\\\
 where ``g_i`` is `explicitfuns![i]`. In a computational sense, `explictfuns!`
 is instead a mutating function `explictfuns![i](prob.probs[i],sols)` which
 updates the values of prob.probs[i] using the previous solutions `sols[i-1]`
-and below. Either every block provides an initial state, in which case
-`state_values(prob)` is the concatenation of the block states, or every block is
-a `LinearProblem` without `u0`, in which case `state_values(prob) === nothing`;
-mixing the two throws an `ArgumentError`.
+and below. When every block provides an initial state, `state_values(prob)` is
+the concatenation of the block states. When the first block is a `LinearProblem`
+without `u0`, `state_values(prob)` returns `nothing`. Its SCC solver supports
+subsequent blocks with initial guesses.
 
 !!! warning
     For the purposes of differentiation, it's assumed that `explictfuns!` does
@@ -803,6 +803,16 @@ function SymbolicIndexingInterface.set_parameter!(prob::_SCCProblem, val, idx)
     if prob.p !== nothing
         set_parameter!(prob.p, val, idx)
         prob.parameters_alias === Val(true) && return
+    end
+    if prob isa SCCSteadyStateProblem && prob.f.sys !== nothing
+        for sym in parameter_symbols(prob)
+            isequal(parameter_index(prob, sym), idx) || continue
+            for block in prob.probs
+                is_parameter(block, sym) || continue
+                set_parameter!(block, val, parameter_index(block, sym))
+            end
+            return
+        end
     end
     for scc in prob.probs
         is_parameter(scc, idx) || continue

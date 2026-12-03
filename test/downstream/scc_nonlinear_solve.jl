@@ -1,4 +1,4 @@
-using SciMLBase, Test
+using SciMLBase, SymbolicIndexingInterface, Test
 import NonlinearSolve, SCCNonlinearSolve
 
 @testset "SCCNonlinearProblem with a guess-less first linear block" begin
@@ -19,4 +19,30 @@ import NonlinearSolve, SCCNonlinearSolve
         @test sol.u ≈ [2.0, 6.0]
         @test sol.resid ≈ zeros(2) atol = 1.0e-12
     end
+end
+
+@testset "SCC steady-state solve after named parameter updates" begin
+    blocks = map((:x, :y), (:a, :b), (2.0, 3.0)) do x, k, value
+        f = NonlinearFunction{false}((u, p) -> u .- p; sys = SymbolCache([x], [k]))
+        NonlinearProblem(f, [0.0], [value])
+    end
+    prob = SCCSteadyStateProblem(
+        blocks, (Returns(nothing), Returns(nothing)), [2.0, 3.0];
+        sys = SymbolCache([:x, :y], [:a, :b])
+    )
+    prob.ps[:a] = 8.0
+    prob.ps[:b] = 9.0
+    sol = solve(SCCNonlinearProblem(prob))
+    @test SciMLBase.successful_retcode(sol)
+    @test sol.u ≈ [8.0, 9.0]
+end
+
+@testset "SCC steady-state root from replacement guess" begin
+    block = NonlinearProblem((u, p) -> u .^ 2 .- p, [1.0], [1.0])
+    prob = SCCSteadyStateProblem((block,), (Returns(nothing),), block.p, true)
+    replacements = (remake(block; u0 = [-1.0]),)
+    remade = remake(prob; probs = replacements, p = [4.0])
+    sol = solve(SCCNonlinearProblem(remade))
+    @test SciMLBase.successful_retcode(sol)
+    @test sol.u ≈ [-2.0]
 end

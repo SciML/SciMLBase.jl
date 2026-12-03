@@ -89,16 +89,17 @@ end
     end
 
     @testset "set_parameter! without alias" begin
-        probs, funs = scc_blocks(identity)
+        probs, funs = scc_blocks(Tuple)
         sys = SymbolCache([:x, :y, :z], [:a, :b])
         p = [2.0, 3.0]
         prob = SCCSteadyStateProblem(probs, funs, p, Val(false); sys = sys)
 
-        set_parameter!(prob, 8.0, 1)
-        @test parameter_values(prob)[1] == 8.0
-        # index 1 is a valid parameter index in both blocks' local parameter spaces
-        @test parameter_values(prob.probs[1])[1] == 8.0
-        @test parameter_values(prob.probs[2])[1] == 8.0
+        prob.ps[:a] = 8.0
+        @test parameter_values(prob) == [8.0, 3.0]
+        @test map(only ∘ parameter_values, prob.probs) == (8.0, 3.0)
+        prob.ps[:b] = 9.0
+        @test parameter_values(prob) == [8.0, 9.0]
+        @test map(only ∘ parameter_values, prob.probs) == (8.0, 9.0)
     end
 
     @testset "remake" begin
@@ -130,6 +131,25 @@ end
             sys = SymbolCache([:x, :y, :z], [:a, :b])
         )
         @test_throws ArgumentError remake(prob; p = [9.0, 9.0])
+    end
+
+    @testset "remake with replacement blocks and shared parameters" begin
+        p = [1.0]
+        newp = [2.0]
+        funs = (Returns(nothing), Returns(nothing))
+        block(u0) = LinearProblem([1.0;;], [2.0], p; u0)
+        replacements = (block([4.0]), block([5.0]))
+        @testset for guesses in (([0.25], [0.5]), (nothing, nothing))
+            prob = SCCSteadyStateProblem(map(block, guesses), funs, p, true)
+            remade = remake(prob; probs = replacements, p = newp)
+            @test state_values(remade) == [4.0, 5.0]
+            @test parameter_values(remade) === newp
+            @test all(b -> parameter_values(b) === newp, remade.probs)
+
+            overridden = remake(prob; probs = replacements, p = newp, u0 = [6.0, 7.0])
+            @test state_values(overridden) == [6.0, 7.0]
+            @test all(b -> parameter_values(b) === newp, overridden.probs)
+        end
     end
 
     @testset "build_solution" begin

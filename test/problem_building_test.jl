@@ -384,6 +384,13 @@ end
     @test state_values(sccprob2) isa SVector{3, Float64}
 end
 
+@testset "SCCNonlinearProblem remake with mixed guesses" begin
+    lin = LinearProblem([2.0;;], [4.0])
+    nl = NonlinearProblem((u, p) -> u .- 3, [1.0])
+    prob = SCCNonlinearProblem((lin, nl), (Returns(nothing), Returns(nothing)))
+    @test map(state_values, remake(prob; u0 = [7.0]).probs) == (nothing, [7.0])
+end
+
 @testset "SCCNonlinearProblem remake preserves Vector container eltype" begin
     f(u, p) = [u[1]^2 - p[1]]
     p = [2.0]

@@ -1551,20 +1551,17 @@ function _scc_state_slice(newu0::SVector, offset, ::Val{N}) where {N}
     return SVector{N, eltype(newu0)}(values)
 end
 
-function _scc_update_subproblem(subprob, newu0, newp, parameters_alias::Bool, offset::Int)
+function _scc_update_subproblem(
+        subprob, newu0, newp, parameters_alias::Bool, seed_linear, offset::Int
+    )
     u0 = state_values(subprob)
-    if u0 === nothing
-        if newu0 === nothing
-            if parameters_alias
-                subprob = remake(subprob; p = newp)
-            end
-            return subprob, offset
+    if newu0 === missing || (u0 === nothing && !seed_linear)
+        if parameters_alias
+            subprob = remake(subprob; p = newp)
         end
-        N = size(subprob.A, 2)
-    else
-        # N should be inferred if `prob` and `subprob.u0` are type-stable.
-        N = length(u0)
+        return subprob, offset
     end
+    N = u0 === nothing ? size(subprob.A, 2) : length(u0)
     _u0 = _scc_state_slice(newu0, offset, Val(N))
     subprob = if parameters_alias
         remake(subprob; u0 = _u0, p = newp)
@@ -1574,11 +1571,13 @@ function _scc_update_subproblem(subprob, newu0, newp, parameters_alias::Bool, of
     return subprob, offset + N
 end
 
-function scc_update_subproblems(probs::Vector, newu0, newp, ::Val{parameters_alias}) where {parameters_alias}
+function scc_update_subproblems(
+        probs::Vector, newu0, newp, ::Val{parameters_alias}, seed_linear
+    ) where {parameters_alias}
     offset = Ref(0)
     out = map(probs) do subprob
         subprob, offset[] = _scc_update_subproblem(
-            subprob, newu0, newp, parameters_alias, offset[]
+            subprob, newu0, newp, parameters_alias, seed_linear, offset[]
         )
         return subprob
     end
@@ -1590,23 +1589,23 @@ function scc_update_subproblems(probs::Vector, newu0, newp, ::Val{parameters_ali
     return out
 end
 
-@inline _scc_update_subproblems(newu0, newp, ::Val{P}, offset::Int) where {P} = ()
+@inline _scc_update_subproblems(newu0, newp, ::Val{P}, seed_linear, offset::Int) where {P} = ()
 @inline function _scc_update_subproblems(
-        newu0, newp, ::Val{parameters_alias}, offset::Int,
+        newu0, newp, ::Val{parameters_alias}, seed_linear, offset::Int,
         subprob, probs...
     ) where {parameters_alias}
     subprob, offset = _scc_update_subproblem(
-        subprob, newu0, newp, parameters_alias, offset
+        subprob, newu0, newp, parameters_alias, seed_linear, offset
     )
 
     return (
         subprob,
-        _scc_update_subproblems(newu0, newp, Val{parameters_alias}(), offset, probs...)...,
+        _scc_update_subproblems(newu0, newp, Val{parameters_alias}(), seed_linear, offset, probs...)...,
     )
 end
 
-function scc_update_subproblems(probs::Tuple, newu0, newp, ::Val{P}) where {P}
-    return _scc_update_subproblems(newu0, newp, Val{P}(), 0, probs...)
+function scc_update_subproblems(probs::Tuple, newu0, newp, ::Val{P}, seed_linear) where {P}
+    return _scc_update_subproblems(newu0, newp, Val{P}(), seed_linear, 0, probs...)
 end
 
 """
@@ -1623,7 +1622,9 @@ is the parameter object for `prob`. If `parameters_alias`, the same parameter ob
 used to `remake` the individual subproblems. Otherwise if `p !== missing`, this function will
 error and require that `probs` be specified. `probs` is the collection of subproblems. Even if
 `probs` is explicitly specified, the value of `u0` provided to `remake` will be used to
-override the values in `probs`. For a problem whose blocks are all guess-less
+override the values in `probs`. When remaking an `SCCSteadyStateProblem` with replacement
+blocks, omitting `u0` preserves their guesses even if aliased parameters change.
+For a problem whose blocks are all guess-less
 `LinearProblem`s, a supplied `u0` is split by each block's `size(A, 2)` and becomes
 the blocks' initial guesses. `sys` is the index provider for the full system.
 """
@@ -1641,6 +1642,8 @@ function remake(
     newu0, newp = updated_u0_p(prob, u0, p; interpret_symbolicmap, use_defaults)
     if probs === missing
         probs = prob.probs
+    elseif prob isa SCCSteadyStateProblem && u0 === missing
+        newu0 = missing
     end
     if explicitfuns! === missing
         explicitfuns! = prob.explictfuns!
@@ -1649,7 +1652,9 @@ function remake(
         sys = prob.f.sys
     end
     if u0 !== missing || p !== missing && parameters_alias === Val(true)
-        probs = scc_update_subproblems(probs, newu0, newp, parameters_alias)
+        seed_linear = u0 !== missing && newu0 !== nothing &&
+            all(b -> b isa LinearProblem && state_values(b) === nothing, probs)
+        probs = scc_update_subproblems(probs, newu0, newp, parameters_alias, seed_linear)
     end
     f = coalesce(f, prob.f)
     f = remake(f; sys)
