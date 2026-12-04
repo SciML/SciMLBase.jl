@@ -51,7 +51,7 @@ julia> function condition!(out, u, t, integrator)
 
 julia> events = Vector{Int8}[];
 
-julia> affect!(integrator, simultaneous_events) = push!(events, copy(simultaneous_events));
+julia> affect!(integrator, simultaneous_events::AbstractVector{Int8}) = push!(events, copy(simultaneous_events));
 
 julia> problem = ODEProblem((u, p, t) -> zero(u), 0.0, (0.0, 1.0));
 
