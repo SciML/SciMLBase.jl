@@ -316,6 +316,23 @@ function (sol::AbstractODESolution)(
     return DiffEqArray(A.u, A.t, p, sol; sol.interp, sol.dense)
 end
 
+function _observed_problem_state(sol, u, p, t)
+    return ProblemState(;
+        u, p, t,
+        h = is_markovian(sol) ? nothing : get_history_function(sol)
+    )
+end
+
+function _observed_at_times(sol, getter, interp_data, t, p)
+    if is_markovian(sol)
+        interp_sol = augment(interp_data, sol)
+        return getter(interp_sol)
+    end
+    return map(eachindex(t)) do ti
+        getter(_observed_problem_state(sol, interp_data.u[ti], p, t[ti]))
+    end
+end
+
 function (sol::AbstractODESolution)(
         t::Number, ::Type{deriv}, idxs,
         continuity
@@ -335,7 +352,9 @@ function (sol::AbstractODESolution)(
             ps = with_updated_parameter_timeseries_values(sol, ps, ts_idx => interp_val)
         end
     end
-    state = ProblemState(; u = sol.interp(t, nothing, deriv, ps, continuity), p = ps, t)
+    state = _observed_problem_state(
+        sol, sol.interp(t, nothing, deriv, ps, continuity), ps, t
+    )
     return getsym(sol, idxs)(state)
 end
 
@@ -361,7 +380,9 @@ function (sol::AbstractODESolution)(
             ps = with_updated_parameter_timeseries_values(sol, ps, ts_idx => interp_val)
         end
     end
-    state = ProblemState(; u = sol.interp(t, nothing, deriv, ps, continuity), p = ps, t)
+    state = _observed_problem_state(
+        sol, sol.interp(t, nothing, deriv, ps, continuity), ps, t
+    )
     return getsym(sol, idxs)(state)
 end
 
@@ -374,9 +395,9 @@ function (sol::AbstractODESolution)(
     p = hasproperty(sol.prob, :p) ? sol.prob.p : nothing
     getter = getsym(sol, idxs)
     if is_parameter_timeseries(sol) == NotTimeseries() || !is_discrete_expression(sol, idxs)
-        interp_sol = augment(sol.interp(t, nothing, deriv, p, continuity), sol)
+        interp_data = sol.interp(t, nothing, deriv, p, continuity)
         return DiffEqArray(
-            getter(interp_sol), t, p, sol;
+            _observed_at_times(sol, getter, interp_data, t, p), t, p, sol;
             sol.interp, sol.dense
         )
     end
@@ -387,7 +408,7 @@ function (sol::AbstractODESolution)(
         for i in eachindex(discretes)
             ps = with_updated_parameter_timeseries_values(sol, ps, i => discretes[i, ti])
         end
-        return getter(ProblemState(; u = interp_sol.u[ti], p = ps, t = t[ti]))
+        return getter(_observed_problem_state(sol, interp_sol.u[ti], ps, t[ti]))
     end
     return DiffEqArray(
         u, t, p, sol; discretes,
@@ -406,9 +427,9 @@ function (sol::AbstractODESolution)(
     p = hasproperty(sol.prob, :p) ? sol.prob.p : nothing
     getter = getsym(sol, idxs)
     if is_parameter_timeseries(sol) == NotTimeseries() || !is_discrete_expression(sol, idxs)
-        interp_sol = augment(sol.interp(t, nothing, deriv, p, continuity), sol)
+        interp_data = sol.interp(t, nothing, deriv, p, continuity)
         return DiffEqArray(
-            getter(interp_sol), t, p, sol;
+            _observed_at_times(sol, getter, interp_data, t, p), t, p, sol;
             interp = sol.interp, dense = sol.dense
         )
     end
@@ -419,7 +440,7 @@ function (sol::AbstractODESolution)(
         for i in eachindex(discretes)
             ps = with_updated_parameter_timeseries_values(sol, ps, i => discretes[i, ti])
         end
-        return getter(ProblemState(; u = interp_sol.u[ti], p = ps, t = t[ti]))
+        return getter(_observed_problem_state(sol, interp_sol.u[ti], ps, t[ti]))
     end
     return DiffEqArray(
         u, t, p, sol; discretes,
@@ -431,18 +452,53 @@ struct DDESolutionHistoryWrapper{T}
     sol::T
 end
 
-function (w::DDESolutionHistoryWrapper)(p, t; idxs = nothing)
-    return w.sol(t; idxs)
+_is_solution_prehistory(prob, t) = false
+
+function _is_solution_prehistory(prob::Union{AbstractDDEProblem, AbstractSDDEProblem}, t::Number)
+    tstart, tend = prob.tspan
+    return tend < tstart ? t > tstart : t < tstart
 end
-function (w::DDESolutionHistoryWrapper)(out, p, t; idxs = nothing)
-    return w.sol(out, t; idxs)
+
+function _evaluate_problem_history(h, deriv::Type{Val{i}}, idxs, args...) where {i}
+    # Delay solvers use the plain history method for value queries when it is available.
+    if i == 0
+        if idxs === nothing
+            applicable(h, args...) && return h(args...)
+        else
+            argtypes = map(arg -> arg isa Type ? Type{arg} : typeof(arg), args)
+            hasmethod(h, Tuple{argtypes...}, (:idxs,)) && return h(args...; idxs)
+        end
+    end
+    return idxs === nothing ? h(args..., deriv) : h(args..., deriv; idxs)
 end
-function (w::DDESolutionHistoryWrapper)(p, t, deriv::Type{Val{i}}; idxs = nothing) where {i}
+
+function (w::DDESolutionHistoryWrapper)(
+        p, t, deriv::Type{Val{i}} = Val{0}; idxs = nothing
+    ) where {i}
+    if _is_solution_prehistory(w.sol.prob, t)
+        return _evaluate_problem_history(get_history_function(w.sol.prob), deriv, idxs, p, t)
+    end
     return w.sol(t, deriv; idxs)
 end
+
 function (w::DDESolutionHistoryWrapper)(
-        out, p, t, deriv::Type{Val{i}}; idxs = nothing
+        p, t::AbstractVector{<:Number}, deriv::Type{Val{i}} = Val{0}; idxs = nothing
     ) where {i}
+    sol = w.sol
+    if (idxs isa AbstractVector && isempty(idxs)) ||
+            !any(ti -> _is_solution_prehistory(sol.prob, ti), t)
+        return sol(t, deriv; idxs)
+    end
+    u = map(ti -> w(p, ti, deriv; idxs), t)
+    return DiffEqArray(u, t, parameter_values(sol), sol; sol.interp, sol.dense)
+end
+
+function (w::DDESolutionHistoryWrapper)(
+        out, p, t, deriv::Type{Val{i}} = Val{0}; idxs = nothing
+    ) where {i}
+    if _is_solution_prehistory(w.sol.prob, t)
+        return _evaluate_problem_history(get_history_function(w.sol.prob), deriv, idxs, out, p, t)
+    end
     return w.sol(out, t, deriv; idxs)
 end
 
