@@ -31,6 +31,36 @@ The root-finding mode for continuous events is selected by
 Callback-specific discrete-save hooks extend [`SciMLBase.save_discretes!`](@ref),
 which is documented with the [symbolic save-index interface](@ref symbolic_save_idxs).
 
+## Simultaneous vector events
+
+The first two conditions cross zero at the same time in opposite directions.
+The third condition stays positive. A single call to the effect records the
+signs for all three conditions.
+
+```jldoctest
+julia> using OrdinaryDiffEq: Tsit5
+
+julia> using SciMLBase: ODEProblem, VectorContinuousCallback, solve
+
+julia> function condition!(out, u, t, integrator)
+           out[1] = t - 0.5
+           out[2] = 0.5 - t
+           out[3] = 1.0
+           return nothing
+       end;
+
+julia> events = Vector{Int8}[];
+
+julia> affect!(integrator, simultaneous_events::AbstractVector{Int8}) = push!(events, copy(simultaneous_events));
+
+julia> problem = ODEProblem((u, p, t) -> zero(u), 0.0, (0.0, 1.0));
+
+julia> solve(problem, Tsit5(); callback = VectorContinuousCallback(condition!, affect!, 3));
+
+julia> only(events) == Int8[1, -1, 0]
+true
+```
+
 ## API
 
 ```@docs
