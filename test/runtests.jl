@@ -98,6 +98,9 @@ run_tests(;
         @time @safetestset "Problem building tests" begin
             include("problem_building_test.jl")
         end
+        @time @safetestset "SCC steady state problem" begin
+            include("scc_steady_state_problem.jl")
+        end
         @time @safetestset "Eigenvalue problem tests" begin
             include("eigenvalue_problem_tests.jl")
         end
@@ -154,6 +157,9 @@ run_tests(;
                 end
                 @time @safetestset "Ensemble Optimization and Nonlinear problems" begin
                     include("downstream/ensemble_nondes.jl")
+                end
+                @time @safetestset "Solve mixed SCC nonlinear problem" begin
+                    include("downstream/scc_nonlinear_solve.jl")
                 end
                 @time @safetestset "Nonlinear least squares to Optimization conversion (NLopt)" begin
                     include("downstream/nllsopt.jl")
