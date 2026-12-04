@@ -27,6 +27,11 @@ end
 
 ### Displays
 
+# Downstream text/plain formatters may call two-argument show.
+function Base.show(io::IO, prob::Union{ODEProblem, LinearProblem})
+    return show(io, MIME"text/plain"(), prob)
+end
+
 function Base.summary(io::IO, prob::AbstractDEProblem)
     type_color, no_color = get_colorizers(io)
     print(
