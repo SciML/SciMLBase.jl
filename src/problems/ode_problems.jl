@@ -245,13 +245,12 @@ function ODEProblem(f::AbstractODEFunction, u0, tspan, args...; kwargs...)
 end
 
 # In-place `SplitFunction` evaluation needs a temporary buffer (`_func_cache`).
-# `SplitODEProblem` always allocates it from `u0`; bare `ODEProblem(sf, u0, tspan)`
-# must do the same so `f(du,u,p,t)` does not call `get_tmp(nothing, du)`.
+# Allocate it from a concrete `u0` when the split function has no cache.
 # The buffer must be a copy: `DiffCache(u0)` keeps the passed array itself as the
 # primary buffer, so `f(du,u,p,t)` would evaluate `f1` into `u0`'s memory.
 function ODEProblem(f::SplitFunction, u0, tspan, args...; kwargs...)
     iip = isinplace(f)
-    if iip && f._func_cache === nothing
+    if iip && f._func_cache === nothing && u0 !== nothing
         _func_cache = typeof(u0) <: AbstractArray{<:Number} ? DiffCache(copy(u0)) :
             copy(u0)
         f = remake(f; _func_cache)
@@ -587,7 +586,7 @@ function SplitODEProblem{iip}(
         f::SplitFunction, u0, tspan, p = NullParameters();
         kwargs...
     ) where {iip}
-    if f._func_cache === nothing && iip
+    if f._func_cache === nothing && iip && u0 !== nothing
         # A copy, not `u0` itself: `DiffCache(u0)` would keep `u0` as the primary
         # buffer and a direct `f(du,u,p,t)` would evaluate `f1` into `u0`'s memory.
         _func_cache = typeof(u0) <: AbstractArray{<:Number} ? DiffCache(copy(u0)) :
