@@ -2216,10 +2216,10 @@ version = "0.5.2+0"
 
 [[deps.Roots]]
 deps = ["Accessors", "CommonSolve", "Printf"]
-git-tree-sha1 = "2c8f6d5798bbb31b65d2ef65e660ab7fc00f7683"
+git-tree-sha1 = "527efb2e4173311676bf3b2d603ba88d9f0f19c0"
 registries = "General"
 uuid = "f2b01f46-fcfa-551c-844a-d8ac1e96c665"
-version = "3.0.15"
+version = "3.0.16"
 
     [deps.Roots.extensions]
     RootsChainRulesCoreExt = "ChainRulesCore"
