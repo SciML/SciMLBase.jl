@@ -1,4 +1,5 @@
 using Test, SciMLBase, SciMLBase.EnsembleAnalysis
+using SciMLBase: RecipesBase
 using Logging
 
 EA = SciMLBase.EnsembleAnalysis
@@ -18,6 +19,46 @@ EA = SciMLBase.EnsembleAnalysis
     @test !SciMLBase._aggregate_progress_filter!(state, args)
     @test occursin("Total", String(take!(io)))
 end
+
+recipe_backend_available = hasmethod(RecipesBase.is_key_supported, Tuple{Symbol})
+if !recipe_backend_available
+    RecipesBase.is_key_supported(::Symbol) = true
+end
+
+try
+    @testset "EnsembleSummary component selection" begin
+        times = [0.0, 1.0]
+        prob = ODEProblem((u, p, t) -> u, [2.0, 10.0], (0.0, 1.0))
+        states = [[[2.0, 10.0], [4.0, 12.0]], [[4.0, 16.0], [8.0, 20.0]]]
+        solutions = map(states) do u
+            SciMLBase.build_solution(prob, :NoAlgorithm, times, u; retcode = ReturnCode.Success)
+        end
+        ensemble = EnsembleSolution(solutions, 0.0, true)
+        summary = EnsembleSummary(ensemble, times; quantiles = [0.0, 1.0])
+
+        for (ci_type, widths) in ((:quantile, [3.0, 4.0]), (:SEM, [5.88, 7.84]))
+            @testset "$ci_type" begin
+                for selector in (2, [2])
+                    series = RecipesBase.apply_recipe(
+                        Dict{Symbol, Any}(:idxs => selector, :ci_type => ci_type), summary
+                    )
+                    @test [s.args for s in series] == [(times, [13.0, 16.0])]
+                    lower, upper = first(series).plotattributes[:ribbon]
+                    @test lower ≈ widths
+                    @test upper ≈ widths
+                end
+                series = RecipesBase.apply_recipe(Dict{Symbol, Any}(:ci_type => ci_type), summary)
+                @test [s.args for s in series] == [(times, [3.0, 6.0]), (times, [13.0, 16.0])]
+            end
+        end
+    end
+finally
+    if !recipe_backend_available
+        Base.delete_method(which(RecipesBase.is_key_supported, Tuple{Symbol}))
+    end
+end
+
+@test hasmethod(RecipesBase.is_key_supported, Tuple{Symbol}) == recipe_backend_available
 
 # tests for https://github.com/SciML/DifferentialEquations.jl/issues/731
 # make sure integer inputs work
