@@ -6116,9 +6116,14 @@ for (S, W, n, wrap_op) in [
         P = Base.unwrap_unionall(T).parameters[2]
         specialize = P isa TypeVar ? DEFAULT_SPECIALIZATION : P
         return function (f1, f2, args...)
-            f1 = _wrap_split_component($W, f1, $n, iip, $wrap_op, $(g...))
-            f2 = _wrap_split_component($W, f2, $n, iip, $wrap_op, $(g...))
+            f1 = _wrap_split_component($W, f1, $n, iip, $(g...))
+            f2 = _wrap_split_component($W, f2, $n, iip, $(g...))
             newiip = _split_components_iip(iip, f1, f2)
+            # Operators take the new mode, which only the other components decide.
+            if $wrap_op
+                f1 = _wrap_split_operator($W, f1, newiip, $(g...))
+                f2 = _wrap_split_operator($W, f2, newiip, $(g...))
+            end
             # The `NoSpecialize` layout erases each field to its declared bound.
             params = specialize === NoSpecialize ? fieldtypes($S) :
                 map(typeof, (f1, f2, args...))
@@ -6127,7 +6132,7 @@ for (S, W, n, wrap_op) in [
     end
 end
 
-function _wrap_split_component(W, f, n, iip, wrap_op, g...)
+function _wrap_split_component(W, f, n, iip, g...)
     (f isa W || f === nothing) && return f
     if f isa AbstractSciMLOperator
         W === DDEFunction && throw(
@@ -6136,10 +6141,12 @@ function _wrap_split_component(W, f, n, iip, wrap_op, g...)
                     "since it would be called as f(v, u, h, p, t); wrap it in a callback"
             )
         )
-        return wrap_op ? W{iip}(f, g...) : f
+        return f
     end
     return W{isinplace(f, n, "f", iip)}(f, g...)
 end
+
+_wrap_split_operator(W, f, iip, g...) = f isa AbstractSciMLOperator ? W{iip}(f, g...) : f
 
 _split_component_iip(f::Union{Nothing, AbstractSciMLOperator}) = nothing
 function _split_component_iip(f)

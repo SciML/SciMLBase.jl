@@ -304,6 +304,23 @@ end
         @test v == [1.0, 2.0]
     end
 
+    @testset "rebuilding wraps an operator with the new mode" begin
+        A = SciMLBase.SciMLOperators.MatrixOperator([-1.0 0.0; 0.0 -2.0])
+        f2!(du, u, p, t) = (du .= 0.1 .* u; nothing)
+        g!(du, u, p, t) = (du .= 0.2 .* u; nothing)
+        sde = SplitSDEFunction((u, p, t) -> -u, (u, p, t) -> 0.1 .* u, (u, p, t) -> 0.2 .* u)
+        newsde = ConstructionBase.setproperties(sde, (; f1 = A, f2 = f2!, g = g!))
+        @test isinplace(newsde) && isinplace(newsde.f1)
+        du = zeros(2)
+        SplitSDEProblem(newsde, [1.0, 1.0], (0.0, 1.0)).f(du, [1.0, 1.0], nothing, 0.0)
+        @test du ≈ [-0.9, -1.9]
+        split = SplitFunction((u, p, t) -> -u, (u, p, t) -> 0.1 .* u)
+        newsplit = ConstructionBase.setproperties(split, (; f1 = A, f2 = f2!))
+        @test isinplace(newsplit) && isinplace(newsplit.f1)
+        ODEProblem(newsplit, [1.0, 1.0], (0.0, 1.0)).f(du, [1.0, 1.0], nothing, 0.0)
+        @test du ≈ [-0.9, -1.9]
+    end
+
     @testset "DynamicalDDEFunction keyword-only constructor" begin
         f1 = (v, u, h, p, t) -> -u
         f2 = (v, u, h, p, t) -> v
