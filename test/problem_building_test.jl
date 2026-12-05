@@ -254,6 +254,56 @@ end
         )
     end
 
+    @testset "rebuilding keeps a raw absent second component" begin
+        accel(v, u, p, t) = -2 .* u
+        fn = DynamicalODEFunction{false, SciMLBase.FullSpecialize}(accel, nothing)
+        newfn = ConstructionBase.setproperties(fn, (; jac_prototype = zeros(2, 2)))
+        @test !isinplace(newfn)
+        @test newfn.f2 === nothing
+        prob = SecondOrderODEProblem(newfn, [1.0], [3.0], (0.0, 1.0))
+        @test prob.f(prob.u0, nothing, 0.0) ==
+            SciMLBase.RecursiveArrayTools.ArrayPartition([-6.0], [1.0])
+    end
+
+    @testset "rebuilding a NoSpecialize function keeps its fields erased" begin
+        nospec = SciMLBase.NoSpecialize
+        fns = [
+            DynamicalODEFunction{false, nospec}((v, u, p, t) -> -u, (v, u, p, t) -> v),
+            DynamicalODEFunction{false, nospec}((v, u, p, t) -> -3u, (v, u, p, t) -> 3v),
+            SplitFunction{false, nospec}(
+                ODEFunction{false}((u, p, t) -> u), ODEFunction{false}((u, p, t) -> u)
+            ),
+            SplitFunction{false, nospec}(
+                ODEFunction{false}((u, p, t) -> 3u), ODEFunction{false}((u, p, t) -> u)
+            ),
+        ]
+        newfns = [(@set fn.jac_prototype = zeros(2, 2)) for fn in fns]
+        @test typeof.(newfns) == typeof.(fns)
+        @test typeof(newfns[1]) == typeof(newfns[2])
+        @test typeof(newfns[3]) == typeof(newfns[4])
+        u = SciMLBase.RecursiveArrayTools.ArrayPartition([1.0], [2.0])
+        @test newfns[2](u, nothing, 0.0) ==
+            SciMLBase.RecursiveArrayTools.ArrayPartition([-6.0], [3.0])
+        @test newfns[4]([1.0, 2.0], nothing, 0.0) == [4.0, 8.0]
+    end
+
+    @testset "rebuilding a DynamicalDDEFunction rejects a bare operator" begin
+        A = SciMLBase.SciMLOperators.MatrixOperator([2.0 0.0; 0.0 2.0])
+        foop = DynamicalDDEFunction((v, u, h, p, t) -> -u, (v, u, h, p, t) -> v)
+        fiip = DynamicalDDEFunction(
+            (dv, v, u, h, p, t) -> (dv .= -u; nothing), (du, v, u, h, p, t) -> (du .= v; nothing)
+        )
+        for fn in (foop, fiip), patch in ((; f1 = A), (; f2 = A))
+            @test_throws ArgumentError ConstructionBase.setproperties(fn, patch)
+        end
+        newfn = ConstructionBase.setproperties(foop, (; f1 = (v, u, h, p, t) -> A * u))
+        v = [1.0, 2.0]
+        u = SciMLBase.RecursiveArrayTools.ArrayPartition(v, [3.0, 4.0])
+        @test newfn(u, nothing, nothing, 0.0) ==
+            SciMLBase.RecursiveArrayTools.ArrayPartition([6.0, 8.0], [1.0, 2.0])
+        @test v == [1.0, 2.0]
+    end
+
     @testset "DynamicalDDEFunction keyword-only constructor" begin
         f1 = (v, u, h, p, t) -> -u
         f2 = (v, u, h, p, t) -> v

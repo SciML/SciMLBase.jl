@@ -6119,18 +6119,29 @@ for (S, W, n, wrap_op) in [
             f1 = _wrap_split_component($W, f1, $n, iip, $wrap_op, $(g...))
             f2 = _wrap_split_component($W, f2, $n, iip, $wrap_op, $(g...))
             newiip = _split_components_iip(iip, f1, f2)
-            return $S{newiip, specialize, map(typeof, (f1, f2, args...))...}(f1, f2, args...)
+            # The `NoSpecialize` layout erases each field to its declared bound.
+            params = specialize === NoSpecialize ? fieldtypes($S) :
+                map(typeof, (f1, f2, args...))
+            return $S{newiip, specialize, params...}(f1, f2, args...)
         end
     end
 end
 
 function _wrap_split_component(W, f, n, iip, wrap_op, g...)
-    f isa W && return f
-    f isa AbstractSciMLOperator && return wrap_op ? W{iip}(f, g...) : f
+    (f isa W || f === nothing) && return f
+    if f isa AbstractSciMLOperator
+        W === DDEFunction && throw(
+            ArgumentError(
+                "a DynamicalDDEFunction component cannot be a bare SciMLOperator, " *
+                    "since it would be called as f(v, u, h, p, t); wrap it in a callback"
+            )
+        )
+        return wrap_op ? W{iip}(f, g...) : f
+    end
     return W{isinplace(f, n, "f", iip)}(f, g...)
 end
 
-_split_component_iip(f::AbstractSciMLOperator) = nothing
+_split_component_iip(f::Union{Nothing, AbstractSciMLOperator}) = nothing
 function _split_component_iip(f)
     return f.f isa Union{Nothing, AbstractSciMLOperator} ? nothing : isinplace(f)
 end
