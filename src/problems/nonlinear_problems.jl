@@ -463,6 +463,10 @@ the concatenation of the block states. When the first block is a `LinearProblem`
 without `u0`, `state_values(prob)` returns `nothing`. Its SCC solver supports
 subsequent blocks with initial guesses.
 
+`prob.u0` returns `state_values(prob)`. There is no single residual function,
+so `NonlinearProblem(prob)` and `ImmutableNonlinearProblem(prob)` throw an
+`ArgumentError`; `remake(prob; ...)` returns an `SCCNonlinearProblem`.
+
 !!! warning
     For the purposes of differentiation, it's assumed that `explictfuns!` does
     not modify tunable parameters!
@@ -752,23 +756,14 @@ end
 const _SCCProblem = Union{SCCNonlinearProblem, SCCSteadyStateProblem}
 
 function Base.getproperty(prob::_SCCProblem, name::Symbol)
-    if name == :explictfuns!
+    if name === :u0
+        return state_values(prob)
+    elseif name == :explictfuns!
         return getfield(prob, :explicitfuns!)
     elseif name == :ps
         return ParameterIndexingProxy(prob)
     end
     return getfield(prob, name)
-end
-
-# An `SCCNonlinearProblem` solves as an ordered sequence of block solves, not a
-# single residual, so it has no `u0` and no faithful `NonlinearProblem` conversion.
-function NonlinearProblem(prob::SCCNonlinearProblem)
-    throw(
-        ArgumentError(
-            "an SCCNonlinearProblem cannot be converted to a NonlinearProblem; " *
-                "solve it directly or use its component problems."
-        )
-    )
 end
 
 function SymbolicIndexingInterface.symbolic_container(prob::_SCCProblem)
@@ -822,6 +817,20 @@ function SymbolicIndexingInterface.set_parameter!(prob::_SCCProblem, val, idx)
     end
     return
 end
+
+function Base.propertynames(prob::_SCCProblem, private::Bool = false)
+    return (fieldnames(typeof(prob))..., :u0)
+end
+
+# The SCC's `f` is a placeholder holding only the symbolic system, so generic
+# conversions that copy `prob.f`/`prob.u0` would build a problem with no equations.
+function _scc_flat_conversion_error(target)
+    msg = "an SCCNonlinearProblem cannot be converted to $target; " *
+        "solve it directly or use its component problems."
+    throw(ArgumentError(msg))
+end
+
+NonlinearProblem(::SCCNonlinearProblem) = _scc_flat_conversion_error("a NonlinearProblem")
 
 """
     NonlinearAliasSpecifier(;
@@ -929,6 +938,10 @@ Define a `ImmutableNonlinearProblem` problem from `SteadyStateProblem`.
 """
 function ImmutableNonlinearProblem(prob::AbstractNonlinearProblem)
     return ImmutableNonlinearProblem{SciMLBase.isinplace(prob)}(prob.f, prob.u0, prob.p)
+end
+
+function ImmutableNonlinearProblem(::SCCNonlinearProblem)
+    return _scc_flat_conversion_error("an ImmutableNonlinearProblem")
 end
 
 function Base.convert(
