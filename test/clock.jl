@@ -180,5 +180,45 @@ end
             @test periodic_tick_time(BigFloat, periodic_schedule(BigFloat, t0, 0, dt), 0) == t0
             @test first_clock_tick_time(Clock(dt), t0) == t0
         end
+    end    # A rational start time of a different type is rounded once.
+    t0 = 1 + 1 // big(2)^53 + 1 // big(2)^300
+    @test periodic_tick_time(Float64, periodic_schedule(Float64, t0, 0, 1 // 5), 0) ===
+        nextfloat(1.0)
+end
+
+# nearest value of the IEEE type `T` to the rational number `x`, ties to even
+function nearest_ieee(::Type{T}, x) where {T}
+    c = (prevfloat(T(x)), T(x), nextfloat(T(x)))
+    dist = map(y -> abs(Rational{BigInt}(y) - x), c)
+    return c[argmin(i -> (dist[i], isodd(reinterpret(Unsigned, c[i]))), 1:3)]
+end
+
+@testset "Rational ticks computed by floating-point division" begin
+    using SciMLBase: periodic_schedule, periodic_tick_time
+    for (T, t0, phase, dt) in (
+            (Float64, 0.0, 0, 1 // 1024),
+            (Float64, 0.0, 1 // 60, 1 // 30),
+            (Float64, 0.3, 1 // 7, 1 // 200),
+            (Float64, sqrt(2.0), 0, 1 // 30),
+            (Float64, 0.0, 0, -1 // 3),
+            (Float64, 1.0e15, 0, 1 // 3),
+            (Float32, 0.0f0, 1 // 3, 1 // 10),
+            (Float32, 0.0f0, 0, 1 // (2^32 - 1)),
+            (Float16, Float16(0), 1 // 3, 1 // 7),
+            (Float16, Float16(0), 0, 1 // 4096),
+        )
+        s = periodic_schedule(T, t0, phase, dt)
+        origin = Rational{BigInt}(t0) + phase
+        ks = T === Float16 ? (1:2000) : [1:2000; 2^32 .+ (-300:300); 2^40]
+        @test all(k -> periodic_tick_time(T, s, k) === nearest_ieee(T, origin + k * big(dt)), ks)
     end
+    # Midpoints between Float32 values are rounded to even, also for operands that
+    # are exactly representable in Float64 but not in Float32.
+    s = periodic_schedule(Float32, 0.0f0, 0, 1 // (2^32 - 1))
+    @test periodic_tick_time(Float32, s, 2^32 - 1 + 256) === nextfloat(1.0f0)
+    # Representable ticks do not allocate.
+    s = periodic_schedule(Float64, 0.0, 1 // 60, 1 // 30)
+    f(s) = sum(k -> periodic_tick_time(Float64, s, k), 1:10_000)
+    f(s)
+    @test (@allocated f(s)) == 0
 end
