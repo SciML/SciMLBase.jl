@@ -709,6 +709,27 @@ struct NonlinearAliasSpecifier <: AbstractAliasSpecifier
     end
 end
 
+# Julia versions before 1.12 store the keyword names of a `kwargs...` splat in a
+# `Tuple{Symbol, ...}` field of `Base.Pairs`, which is not `isbits`. Moving the names into
+# the type keeps the storage a `Base.Pairs` with the same behavior.
+struct StaticKwargNames{names} end
+
+Base.length(::StaticKwargNames{names}) where {names} = length(names)
+Base.eltype(::Type{<:StaticKwargNames}) = Symbol
+function Base.iterate(::StaticKwargNames{names}, state...) where {names}
+    return iterate(names, state...)
+end
+Base.last(::StaticKwargNames{names}) where {names} = last(names)
+Base.Iterators.reverse(::StaticKwargNames{names}) where {names} = Iterators.reverse(names)
+Base.keys(::Base.Pairs{Symbol, <:Any, StaticKwargNames{names}}) where {names} = names
+
+isbits_kwargs(kwargs) = kwargs
+function isbits_kwargs(
+        kwargs::Base.Pairs{Symbol, V, <:Tuple{Symbol, Vararg{Symbol}}, <:NamedTuple{names}}
+    ) where {V, names}
+    return Base.Pairs{Symbol, V}(values(kwargs), StaticKwargNames{names}())
+end
+
 """
 $(TYPEDEF)
 
@@ -741,10 +762,11 @@ struct ImmutableNonlinearProblem{uType, iip, P, F, K, PT} <:
                    `NonlinearProblem`. This is not supported.")
         end
         SciMLBase.warn_paramtype(p)
+        _kwargs = isbits_kwargs(kwargs)
         return new{
-            typeof(u0), iip, typeof(p), typeof(f), typeof(kwargs), typeof(problem_type),
+            typeof(u0), iip, typeof(p), typeof(f), typeof(_kwargs), typeof(problem_type),
         }(
-            f, u0, p, problem_type, kwargs
+            f, u0, p, problem_type, _kwargs
         )
     end
 
