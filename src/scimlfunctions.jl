@@ -3057,6 +3057,9 @@ function (f::SplitFunction)(du, u, p, t)
     end
     tmp = get_tmp(f._func_cache, du)
     invoke_with_despecialized_parameters(f.f1, (tmp, u, p, t))
+    # `du` is the caller's buffer and is reused across calls, so components that `f2`
+    # leaves alone would otherwise accumulate their old values.
+    fill!(du, false)
     invoke_with_despecialized_parameters(f.f2, (du, u, p, t))
     return du .+= tmp
 end
@@ -3114,6 +3117,9 @@ end
 function (f::SplitSDEFunction)(du, u, p, t)
     tmp = get_tmp(f._func_cache, du)
     invoke_with_despecialized_parameters(f.f1, (tmp, u, p, t))
+    # `du` is the caller's buffer and is reused across calls, so components that `f2`
+    # leaves alone would otherwise accumulate their old values.
+    fill!(du, false)
     invoke_with_despecialized_parameters(f.f2, (du, u, p, t))
     return du .+= tmp
 end
@@ -4534,7 +4540,7 @@ DDEFunction(f::DDEFunction; kwargs...) = f
         typeof(mass_matrix),
         typeof(analytic), typeof(tgrad), typeof(jac), typeof(jvp),
         typeof(vjp),
-        typeof(jac_prototype),
+        typeof(jac_prototype), typeof(sparsity),
         typeof(Wfact), typeof(Wfact_t), typeof(paramjac), typeof(observed),
         typeof(colorvec),
         typeof(sys), typeof(initialization_data),
@@ -4569,7 +4575,7 @@ function DynamicalDDEFunction{iip, specialize}(
         colorvec = __has_colorvec(f1) ? f1.colorvec :
             nothing,
         sys = __has_sys(f1) ? f1.sys : nothing,
-        initialization_data = __has_initialization_data(f) ? f.initialization_data :
+        initialization_data = __has_initialization_data(f1) ? f1.initialization_data :
             nothing
     ) where {
         iip,
@@ -4595,7 +4601,7 @@ function DynamicalDDEFunction{iip, specialize}(
         )
     else
         DynamicalDDEFunction{
-            iip, typeof(f1), typeof(f2), typeof(mass_matrix),
+            iip, specialize, typeof(f1), typeof(f2), typeof(mass_matrix),
             typeof(analytic),
             typeof(tgrad), typeof(jac), typeof(jvp), typeof(vjp),
             typeof(jac_prototype), typeof(sparsity),

@@ -208,6 +208,8 @@ end
 function _hold_discrete(disc_u, disc_t, t::Number)
     idx = searchsortedlast(disc_t, t)
     if idx == firstindex(disc_t) - 1
+        isempty(disc_t) &&
+            error("Cannot access discrete variable at time $t: none of its values were saved")
         error("Cannot access discrete variable at time $t before initial save $(first(disc_t))")
     end
     return disc_u[idx]
@@ -505,6 +507,7 @@ discrete storage for `timeseries_idx`. If `get_saveable_values` returns
 may avoid appending a second value at the same saved time.
 """
 function save_discretes!(integ::DEIntegrator, timeseries_idx; skip_duplicates = false)
+    is_parameter_timeseries(integ.sol) == Timeseries() || return
     inner_sol = get_sol(integ)
     vals = get_saveable_values(inner_sol, parameter_values(integ), timeseries_idx)
     vals === nothing && return
