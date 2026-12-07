@@ -424,7 +424,8 @@ EnumX.@enumx ReturnCode begin
         ReturnCode.InternalLinearSolveFailed
 
     The linear problem inside another problem (for example inside a NonlinearProblem)
-    could not be solved.
+    could not be solved. See also [`ReturnCode.Singular`](@ref) when the internal linear
+    solve specifically failed due to a singular matrix or Jacobian.
 
     ## Common Reasons for Seeing this Return Code
 
@@ -458,6 +459,36 @@ EnumX.@enumx ReturnCode begin
       - `successful_retcode` = `false`
     """
     APosterioriSafetyFailure
+
+    """
+        ReturnCode.Singular
+
+    A failure exit state of the solver indicating that a matrix, Jacobian, or matrix pencil
+    was singular or rank-deficient and the solver could not proceed.
+
+    ## Common Reasons for Seeing this Return Code
+
+      - **Linear solvers (`LinearSolve.jl`):** The system matrix `A` is singular or
+        rank-deficient for an algorithm that requires nonsingular input (such as
+        `LUFactorization`, `KLUFactorization`, `UMFPACKFactorization`, or unpivoted
+        `QRFactorization`). Use a rank-revealing solver such as
+        `QRFactorization(ColumnNorm())`, `SVDFactorization()`, or `DefaultLinearSolver()` if
+        a least-squares or minimum-norm solution is desired.
+      - **Nonlinear and BVP solvers (`NonlinearSolve.jl`, `BoundaryValueDiffEq.jl`):** The
+        Jacobian became singular at the current iterate (distinct from generic
+        [`ReturnCode.InternalLinearSolveFailed`](@ref)). Check the initial guess,
+        formulation, or use a rank-revealing linear solver or trust-region method.
+      - **Differential-algebraic equations (`OrdinaryDiffEq.jl`):** The mass-matrix / DAE
+        pencil (`γ M - J`) or the DAE initialization Jacobian is singular, which often
+        indicates a higher-index (index ≥ 2) or structurally singular DAE. Apply index
+        reduction (such as `ModelingToolkit.mtkcompile` / `structural_simplify`) or check
+        the algebraic constraints and initial conditions.
+
+    ## Properties
+
+      - `successful_retcode` = `false`
+    """
+    Singular
 end
 
 function Base.convert(::Type{ReturnCode.T}, bool::Bool)
