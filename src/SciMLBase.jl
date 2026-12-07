@@ -2162,7 +2162,7 @@ export NonlinearProblem, NonlinearSolution,
     SCCNonlinearProblem, NonlinearLeastSquaresProblem, HomotopyProblem
 
 export DiscreteProblem, ImplicitDiscreteProblem
-export SteadyStateProblem, SteadyStateSolution, SCCSteadyStateProblem
+export SteadyStateProblem, SteadyStateSolution
 export NoiseProblem
 export ODEProblem, ODESolution
 export DynamicalODEFunction,

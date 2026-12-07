@@ -439,39 +439,39 @@ SymbolicIndexingInterface.observed(::SCCObservedSystem, ::Expr) = (u, p) -> 3p[1
     @test getsym(observed_prob, :(3p))(observed_prob) == 6.0
 end
 
-struct MatrixFreeCoefficient end
-(::MatrixFreeCoefficient)(out, u, p, t) = (out .= p[1] .* u)
-Base.similar(::MatrixFreeCoefficient, n::Int) = Vector{Float64}(undef, n)
+struct SCCLinearTestSys{C}
+    cache::C
+end
+SymbolicIndexingInterface.symbolic_container(sys::SCCLinearTestSys) = sys.cache
+function SciMLBase.get_new_A_b(::SCCLinearTestSys, f, p, A, b; kwargs...)
+    A .= p[1]
+    return A, b
+end
 
-@testset "SCCNonlinearProblem remake with mixed guesses" begin
-    lin = LinearProblem([2.0;;], [4.0])
-    nl = NonlinearProblem((u, p) -> u .- 3, [1.0])
-    prob = SCCNonlinearProblem((lin, nl), (Returns(nothing), Returns(nothing)))
-    @test map(state_values, remake(prob; u0 = [7.0]).probs) == (nothing, [7.0])
+@testset "SCCNonlinearProblem remake with guess-less blocks in a Vector" begin
+    p = [1.0]
+    f = SciMLBase.SymbolicLinearInterface(;
+        update_Ab = nothing, sys = SCCLinearTestSys(SymbolCache([:x], [:k])),
+        observed = nothing, metadata = nothing
+    )
+    lin = LinearProblem([1.0;;], [4.0], p; f)
+    prob = SCCNonlinearProblem([lin], [Returns(nothing)], p, true)
 
-    p = [2.0]
-    lin = LinearProblem(MatrixFreeCoefficient(), [4.0], p)
+    remade = remake(prob; p = [2.0])
+    @test typeof(remade.probs) == typeof(prob.probs)
+    @test remade.probs[1].p === remade.p
+    @test remade.probs[1].A == [2.0;;]
+    @test lin.A == [1.0;;]
+    @test state_values(remake(prob; u0 = [3.0])) === nothing
+
+    unaliased = SCCNonlinearProblem([lin], [Returns(nothing)], p, false)
+    @test remake(unaliased; u0 = [3.0]).probs[1] === lin
+
     nl = NonlinearProblem((u, p) -> u .- p, [1.0], p)
-    prob = SCCNonlinearProblem((lin, nl), (Returns(nothing), Returns(nothing)), p, true)
-    out = zeros(1)
-    lin.A(out, [3.0], p, 0.0)
-    @test out == [6.0]
-    @testset for kwargs in ((;), (; p = [5.0]))
-        remade = remake(prob; u0 = [7.0], kwargs...)
-        @test remade.probs[1] === lin
-        @test state_values(remade.probs[2]) == [7.0]
-        @test remade.probs[2].p === get(kwargs, :p, p)
-    end
-
-    lin2 = LinearProblem(MatrixFreeCoefficient(), [5.0], p)
-    prob = SCCNonlinearProblem((lin, lin2), (Returns(nothing), Returns(nothing)), p, true)
-    @testset for kwargs in ((; u0 = nothing), (; p = prob.p), (; u0 = [7.0, 8.0]))
-        remade = remake(prob; kwargs...)
-        @test remade.probs[1] === lin
-        @test remade.probs[2] === lin2
-        @test state_values(remade) === nothing
-        @test parameter_values(remade) === p
-    end
+    mixed = SCCNonlinearProblem([lin, nl], [Returns(nothing), Returns(nothing)], p, true)
+    remade = remake(mixed; u0 = [7.0], p = [5.0])
+    @test map(state_values, remade.probs) == [nothing, [7.0]]
+    @test all(block -> block.p === remade.p, remade.probs)
 end
 
 @testset "SCCNonlinearProblem remake preserves Vector container eltype" begin
