@@ -184,17 +184,22 @@ end
             prob = T(wrap([lin]), wrap([Returns(nothing)]), p, Val(true))
 
             prob2 = remake(prob; p = [2.0])
+            prob3 = remake(prob; u0 = [3.0])
             @test prob2 isa T
             @test parameter_values(prob2) == [2.0]
-            @test parameter_values(prob2.probs[1]) === parameter_values(prob2)
-            @test prob2.probs[1].A == [2.0;;]
-            @test prob2.probs[1].A \ prob2.probs[1].b ≈ [2.0]
             @test state_values(prob2) === nothing
             @test prob.probs[1].A == [1.0;;]
-
-            prob3 = remake(prob; u0 = [3.0])
-            @test state_values(prob3) == [3.0]
-            @test state_values(prob3.probs[1]) == [3.0]
+            if T === SCCNonlinearProblem && prob.probs isa Tuple
+                @test prob2.probs[1] === lin
+                @test prob3.probs[1] === lin
+                @test state_values(prob3) === nothing
+            else
+                @test parameter_values(prob2.probs[1]) === parameter_values(prob2)
+                @test prob2.probs[1].A == [2.0;;]
+                @test prob2.probs[1].A \ prob2.probs[1].b ≈ [2.0]
+                @test state_values(prob3) == [3.0]
+                @test state_values(prob3.probs[1]) == [3.0]
+            end
         end
     end
 

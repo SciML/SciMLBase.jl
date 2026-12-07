@@ -1627,12 +1627,12 @@ error and require that `probs` be specified. `probs` is the collection of subpro
 `probs` is explicitly specified, the value of `u0` provided to `remake` will be used to
 override the values in `probs`. When remaking an `SCCSteadyStateProblem` with replacement
 blocks, omitting `u0` preserves their guesses even if aliased parameters change.
-For a problem whose blocks are all guess-less
-`LinearProblem`s, a supplied `u0` is split by each block's `size(A, 2)` and becomes
-the blocks' initial guesses. In an `SCCNonlinearProblem` tuple with mixed guesses,
-only the blocks with guesses consume entries from `u0` and receive aliased parameter
-updates. The guess-less blocks retain their identity. `sys` is the index provider for
-the full system.
+In an `SCCNonlinearProblem` whose `probs` is a `Tuple`, only the blocks with guesses
+consume entries from `u0` and receive aliased parameter updates; guess-less blocks are
+returned unchanged. Otherwise guess-less blocks receive aliased parameter updates, and
+when every block is a guess-less `LinearProblem`, a supplied `u0` is split by each
+block's `size(A, 2)` and becomes the blocks' initial guesses. `sys` is the index
+provider for the full system.
 """
 function remake(
         prob::_SCCProblem; u0 = missing, p = missing, probs = missing,
@@ -1658,8 +1658,7 @@ function remake(
         sys = prob.f.sys
     end
     if u0 !== missing || p !== missing && parameters_alias === Val(true)
-        guessless_action = if prob isa SCCNonlinearProblem && probs isa Tuple &&
-                any(b -> state_values(b) !== nothing, probs)
+        guessless_action = if prob isa SCCNonlinearProblem && probs isa Tuple
             :preserve
         elseif u0 !== missing && newu0 !== nothing &&
                 all(b -> b isa LinearProblem && state_values(b) === nothing, probs)

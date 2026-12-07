@@ -462,6 +462,16 @@ Base.similar(::MatrixFreeCoefficient, n::Int) = Vector{Float64}(undef, n)
         @test state_values(remade.probs[2]) == [7.0]
         @test remade.probs[2].p === get(kwargs, :p, p)
     end
+
+    lin2 = LinearProblem(MatrixFreeCoefficient(), [5.0], p)
+    prob = SCCNonlinearProblem((lin, lin2), (Returns(nothing), Returns(nothing)), p, true)
+    @testset for kwargs in ((; u0 = nothing), (; p = prob.p), (; u0 = [7.0, 8.0]))
+        remade = remake(prob; kwargs...)
+        @test remade.probs[1] === lin
+        @test remade.probs[2] === lin2
+        @test state_values(remade) === nothing
+        @test parameter_values(remade) === p
+    end
 end
 
 @testset "SCCNonlinearProblem remake preserves Vector container eltype" begin
