@@ -624,6 +624,10 @@ function _scc_locate_state(probs, idx::Integer)
     throw(BoundsError(probs, idx))
 end
 
+# Checked before building a layout: that mutates, which reverse-mode AD of `remake`
+# on a problem whose blocks all have guesses must not encounter.
+_scc_all_guessed(probs) = all(prob -> state_values(prob) !== nothing, probs)
+
 # `kept` lists the full-system state indices present in the compact state
 function _scc_state_layout(probs)
     kept = Int[]
@@ -752,9 +756,8 @@ end
 
 function SymbolicIndexingInterface.observed(prob::SCCNonlinearProblem, sym)
     obs = SymbolicIndexingInterface.observed(prob.f, sym)
-    layout = _scc_state_layout(prob.probs)
-    length(layout.kept) == layout.n && return obs
-    return SCCObservedFunction(obs, layout)
+    _scc_all_guessed(prob.probs) && return obs
+    return SCCObservedFunction(obs, _scc_state_layout(prob.probs))
 end
 
 struct SCCOOPSetter{F, L}
@@ -774,8 +777,8 @@ end
 
 function SymbolicIndexingInterface.setsym_oop(prob::SCCNonlinearProblem, sym)
     setter = setsym_oop(prob.f, sym)
+    _scc_all_guessed(prob.probs) && return setter
     layout = _scc_state_layout(prob.probs)
-    length(layout.kept) == layout.n && return setter
     return SCCOOPSetter(setter, layout, _scc_state_indices(prob.f, sym))
 end
 
@@ -783,10 +786,12 @@ end
 function SymbolicIndexingInterface.remake_buffer(
         prob::SCCNonlinearProblem, oldbuffer::AbstractArray, idxs, vals
     )
-    layout = _scc_state_layout(prob.probs)
-    if !_scc_is_compact(layout, oldbuffer) || !any(k -> is_variable(prob.f, k), idxs)
+    if _scc_all_guessed(prob.probs) || !any(k -> is_variable(prob.f, k), idxs)
         return remake_buffer(prob.f, oldbuffer, idxs, vals)
     end
+    layout = _scc_state_layout(prob.probs)
+    _scc_is_compact(layout, oldbuffer) ||
+        return remake_buffer(prob.f, oldbuffer, idxs, vals)
     syms = Any[]
     symvals = Any[]
     for (sym, val) in zip(idxs, vals)

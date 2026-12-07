@@ -1645,7 +1645,8 @@ function remake(
         sys = prob.f.sys
     end
     if u0 !== missing || p !== missing && parameters_alias === Val(true)
-        guesses = _scc_compact_state(_scc_state_layout(probs), newu0)
+        guesses = _scc_all_guessed(probs) ? newu0 :
+            _scc_compact_state(_scc_state_layout(probs), newu0)
         probs = scc_update_subproblems(probs, guesses, newp, parameters_alias)
     end
     f = coalesce(f, prob.f)
