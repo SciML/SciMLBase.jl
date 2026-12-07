@@ -275,7 +275,7 @@ for applying the appropriate effect for that event.
     a chain of `len` events, which would cause the `i`th event to trigger when `out[i] = 0`.
   - `affect!`: This is a function `affect!(integrator, simultaneous_events)` which lets you modify `integrator` and it tells you about
       which event occurred using `simultaneous_events` i.e. gives you vector of `Int8`, that on index `i` indicates signed change of `out[i]`.
-      `simultaneous_events[i]=0` indicates `i`th condition was not triggered, `+1/-1` indicates downcrossing/upcrossing of zero by respected 
+      `simultaneous_events[i]=0` indicates `i`th condition was not triggered, `+1/-1` indicates upcrossing/downcrossing of zero by respected 
       condition.
   - `len`: Number of callbacks chained. This is compulsory to be specified.
 
