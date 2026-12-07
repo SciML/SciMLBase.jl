@@ -472,6 +472,104 @@ end
     @test state_values(sccprob6) == [1.5, 0.5]
 end
 
+struct SCCRefreshSys{C}
+    cache::C
+end
+SymbolicIndexingInterface.symbolic_container(sys::SCCRefreshSys) = sys.cache
+function SciMLBase.get_new_A_b(::SCCRefreshSys, f, p, A, b; kwargs...)
+    b .= p[1]
+    return A, b
+end
+
+nonlinear_block(u0, p) = NonlinearProblem((u, p) -> u .- p[1], u0, p)
+guessless_block(p) = LinearProblem([1.0 0.0; 0.0 1.0], [p[1], p[1]], p)
+const_funs(blocks) = map(_ -> Returns(nothing), blocks)
+
+@testset "SCCNonlinearProblem compact state with guess-less blocks" begin
+    p = [2.0]
+    x = nonlinear_block([7.0], p)
+    y = nonlinear_block([8.0], p)
+    lin = guessless_block(p)
+    @testset "block order $name" for (name, blocks, syms) in (
+                ("linear first", (lin, x, y), [:l1, :l2, :x, :y]),
+                ("linear middle", (x, lin, y), [:x, :l1, :l2, :y]),
+                ("linear last", (x, y, lin), [:x, :y, :l1, :l2]),
+            ), container in (identity, collect)
+
+        blocks = container(map(deepcopy, blocks))
+        sys = SymbolCache(syms, [:p])
+        prob = SCCNonlinearProblem(blocks, const_funs(blocks), p, true; sys)
+        @test prob.u0 == [7.0, 8.0]
+        @test prob[:x] == 7.0
+        @test prob[:y] == 8.0
+        @test prob[:l2] === nothing
+        @test prob[[:y, :x]] == [8.0, 7.0]
+        @test getsym(sys, :y)(prob) == 8.0
+        @test getsym(prob, :(10x + y + p))(prob) == 80.0
+        @test getsym(prob, :(2p))(prob) == 4.0
+
+        # A separate buffer holding every unknown keeps full-system positions
+        full = Float64[findfirst(==(s), (:l1, :l2, :x, :y)) for s in syms]
+        @test getsym(prob, :(10x + y))(ProblemState(; u = full, p)) == 34.0
+
+        newu, newp = setsym_oop(prob, :y)(prob, 99.0)
+        @test newu == [7.0, 99.0]
+        @test newp == [2.0]
+        newu, newp = setsym_oop(prob, [:p, :x])(prob, [3.0, 99.0])
+        @test newu == [99.0, 8.0]
+        @test newp == [3.0]
+        @test_throws ArgumentError setsym_oop(prob, :l1)(prob, 1.0)
+        @test prob.u0 == [7.0, 8.0]
+
+        @test remake(prob; u0 = [:y => 80.0]).u0 == [7.0, 80.0]
+        @test remake(prob; u0 = [:x => 70.0], p = [:p => 3.0]).u0 == [70.0, 8.0]
+        @test remake(prob; u0 = [:y => :(2x)]).u0 == [7.0, 14.0]
+        @test_throws ArgumentError remake(prob; u0 = [:l1 => 1.0])
+        @test remake(prob; u0 = [1.0, 2.0]).u0 == [1.0, 2.0]
+        # e.g. warm starting from a solution, which holds every unknown
+        @test remake(prob; u0 = full).u0 == [3.0, 4.0]
+
+        prob[:y] = 80.0
+        @test prob.u0 == [7.0, 80.0]
+        setsym(prob, :x)(prob, 70.0)
+        @test prob.u0 == [70.0, 80.0]
+        @test_throws ArgumentError prob[:l1] = 1.0
+        @test prob.u0 == [70.0, 80.0]
+    end
+
+    onlylin = SCCNonlinearProblem((lin,), (Returns(nothing),), p, true)
+    @test onlylin.u0 === nothing
+    homogeneous = [x, y]
+    funs = [Returns(nothing), Returns(nothing)]
+    @test (@inferred SCCNonlinearProblem(homogeneous, funs, p, Val(true))).u0 == [7.0, 8.0]
+end
+
+@testset "SCCNonlinearProblem remake refreshes aliased guess-less blocks" begin
+    p = [2.0]
+    f = SciMLBase.SymbolicLinearInterface(;
+        update_Ab = nothing, sys = SCCRefreshSys(SymbolCache([:l], [:p])),
+        observed = nothing, metadata = nothing
+    )
+    lin = LinearProblem([1.0;;], [2.0], p; f)
+    nl = nonlinear_block([1.0], p)
+    @testset "$(typeof(blocks).name.name) of $(length(blocks))" for blocks in (
+            (lin,), (lin, nl), (nl, lin), [lin], [lin, nl], [nl, lin],
+        )
+        prob = SCCNonlinearProblem(blocks, const_funs(blocks), p, true)
+        newp = [5.0]
+        remade = remake(prob; p = newp)
+        @test remade.p === newp
+        @test all(block -> block.p === newp, remade.probs)
+        @test only(b.b for b in remade.probs if b isa LinearProblem) == [5.0]
+        @test lin.b == [2.0]
+
+        unaliased = SCCNonlinearProblem(blocks, const_funs(blocks), p, false)
+        guesses = Float64[7.0 for b in blocks if b isa NonlinearProblem]
+        remade = remake(unaliased; u0 = guesses)
+        @test only(b for b in remade.probs if b isa LinearProblem) === lin
+    end
+end
+
 @testset "SteadyStateProblem lowered_problem" begin
     ode_f = ODEFunction((du, u, p, t) -> (du .= -u .+ p))
     u0 = [1.0, 2.0]
