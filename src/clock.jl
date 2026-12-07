@@ -267,6 +267,39 @@ function _round_exact(
 end
 _round_exact(::Type{S}, x) where {S} = convert(S, x)
 
+const _IEEEFloat = Union{Float16, Float32, Float64}
+
+# Exact schedule of a rational period. When `origin = a / den` and `period = b / den`
+# with `Int64` numerators and a denominator that is exactly representable in the time
+# type `T`, a tick `(a + k * b) / den` whose numerator is exactly representable in
+# `T` is computed by one floating-point division, which rounds it correctly. `den` is
+# zero when this does not apply.
+struct _RationalSchedule{T}
+    origin::Rational{BigInt}
+    period::Rational{BigInt}
+    first::T
+    a::Int64
+    b::Int64
+    den::T
+end
+
+function _RationalSchedule{T}(origin, period, first) where {T}
+    a, b, den = zero(Int64), zero(Int64), zero(T)
+    if T <: _IEEEFloat && !iszero(denominator(origin)) && !iszero(denominator(period))
+        d = lcm(denominator(origin), denominator(period))
+        an = numerator(origin) * div(d, denominator(origin))
+        bn = numerator(period) * div(d, denominator(period))
+        if d <= _float_integer_limit(T) && typemin(Int64) <= an <= typemax(Int64) &&
+                typemin(Int64) <= bn <= typemax(Int64)
+            a, b, den = Int64(an), Int64(bn), T(d)
+        end
+    end
+    return _RationalSchedule{T}(origin, period, first, a, b, den)
+end
+
+# Integers of magnitude up to this limit are exactly representable in `T`.
+_float_integer_limit(::Type{T}) where {T} = Int64(1) << precision(T)
+
 # public
 """
     periodic_schedule(T, t0, phase, dt)
@@ -282,17 +315,20 @@ When `dt` is rational and `T`, `t0` and `phase` are integers, rationals or
 floating-point numbers, the tick times are computed in `Rational{BigInt}`, with
 floating-point values converted exactly, and rounded once to the nearest value of
 `T`. Ticks of different schedules that coincide mathematically are then equal.
+For `Float16`, `Float32` and `Float64`, a tick `(a + k * b) / d` with integer
+numerators and a common denominator that are exactly representable in `T` is
+computed by one floating-point division, without `BigInt` arithmetic.
 Otherwise `t0 + phase` is computed in the promoted type of `T`, `t0` and `phase`
 and converted to the promoted type of `dt` and `T`, and the tick is
-`convert(T, (t0 + phase) + k * dt)`. When `phase` is zero, the first tick is
-`convert(T, t0)`. The type of the returned schedule is
+`convert(T, (t0 + phase) + k * dt)`. When `phase` is zero and `t0` is of type `T`,
+the first tick is `t0`. The type of the returned schedule is
 [`periodic_schedule_type(T, typeof(phase), typeof(dt))`](@ref periodic_schedule_type).
 """
 function periodic_schedule(::Type{T}, t0, phase, dt) where {T}
     S = periodic_schedule_type(T, typeof(phase), typeof(dt))
     return if _exact_ticks(T, typeof(phase), typeof(dt))
         origin = _exact(t0) + _exact(phase)
-        S((origin, _exact(dt), iszero(phase) ? convert(T, t0) : _round_exact(T, origin)))
+        S(origin, _exact(dt), iszero(phase) && t0 isa T ? t0 : _round_exact(T, origin))
     else
         O = fieldtype(S, 1)
         P = promote_type(T, typeof(t0), typeof(phase))
@@ -309,8 +345,7 @@ Return the type of [`periodic_schedule`](@ref) for the time type `T`, the phase
 type `Ph` and the period type `D`.
 """
 function periodic_schedule_type(::Type{T}, ::Type{Ph}, ::Type{D}) where {T, Ph, D}
-    return _exact_ticks(T, Ph, D) ? Tuple{Rational{BigInt}, Rational{BigInt}, T} :
-        Tuple{promote_type(D, T), D, T}
+    return _exact_ticks(T, Ph, D) ? _RationalSchedule{T} : Tuple{promote_type(D, T), D, T}
 end
 
 # public
@@ -323,6 +358,16 @@ the time type `T`.
 function periodic_tick_time(::Type{T}, schedule, k) where {T}
     origin, period, first = schedule
     return iszero(k) ? convert(T, first) : _round_exact(T, origin + k * period)
+end
+
+function periodic_tick_time(::Type{T}, s::_RationalSchedule, k) where {T}
+    iszero(k) && return convert(T, s.first)
+    if T <: _IEEEFloat && s.den isa T && !iszero(s.den) && k isa Int
+        n = Int128(k) * s.b + s.a
+        limit = _float_integer_limit(T)
+        -limit <= n <= limit && return T(Int64(n)) / s.den
+    end
+    return _round_exact(T, s.origin + k * s.period)
 end
 
 # Tick with index `k ≥ 0` of a periodic clock. A clock with zero phase ticks at `t0`
