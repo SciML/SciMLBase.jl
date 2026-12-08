@@ -197,6 +197,9 @@ run_tests(;
                 @time @safetestset "Table Traits" begin
                     include("downstream/traits.jl")
                 end
+                @time @safetestset "Ensemble DataFrames" begin
+                    include("downstream/ensemble_dataframes.jl")
+                end
                 @time @safetestset "FunctionWrapperSpecialize remake" begin
                     include("downstream/function_wrapper_remake.jl")
                 end
