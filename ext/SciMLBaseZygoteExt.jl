@@ -1,16 +1,14 @@
 module SciMLBaseZygoteExt
 
-using Zygote
-using Zygote: @adjoint, pullback
-import Zygote: literal_getproperty
+using Zygote: Zygote, pullback
+using ZygoteRules: ZygoteRules, @adjoint, literal_getfield, literal_getproperty
 import ChainRulesCore
-using SciMLBase
-using SciMLBase: ODESolution, remake, ODEFunction,
-    getobserved, build_solution, EnsembleSolution,
-    NonlinearSolution, AbstractTimeseriesSolution
-using SymbolicIndexingInterface: symbolic_type, NotSymbolic, variable_index, is_observed,
-    observed, parameter_values, state_values, current_time
-using RecursiveArrayTools
+using FillArrays: Fill
+using SciMLBase: SciMLBase, ODESolution, remake, ODEFunction,
+    build_solution, EnsembleSolution, NonlinearSolution, SDEProblem
+using SymbolicIndexingInterface: symbolic_type, NotSymbolic, ArraySymbolic, variable_index,
+    is_observed, observed, parameter_values, state_values, current_time
+using RecursiveArrayTools: RecursiveArrayTools, recursivecopy, recursivefill!
 import SciMLStructures
 
 # SciML problem types are mutable structs, so Zygote routes their field-access
@@ -29,7 +27,7 @@ import SciMLStructures
 # existing behavior — its nested-AD path already produces partial-`NamedTuple`
 # problem cotangents (the `getproperty` rrule in the ChainRulesCore ext), which
 # this full-`NamedTuple` pullback would collide with in `Zygote.accum`.
-@adjoint function Zygote.literal_getfield(
+@adjoint function literal_getfield(
         prob::SciMLBase.AbstractDEProblem, ::Val{f}
     ) where {f}
     val = getfield(prob, f)
@@ -53,14 +51,38 @@ end
     return res, Base.tail ∘ pullback
 end
 
+# `sol[:, j::Integer]` selects the whole state at timestep `j` (i.e. `VA.u[j]`).
+# Under RecursiveArrayTools v4 this getindex has no VectorOfArray-specific
+# adjoint, so it would fall through to ChainRules' generic `∇getindex`, whose
+# cotangent the solve reverse pass reads as zero — making `Zygote.gradient` of,
+# e.g., `sum(sol[:, end])` come back all zeros. Scatter `Δ` into the `j`-th slot
+# of a per-timestep cotangent, matching the `sol[i::Integer]` rule below. The
+# `::Colon` method is more specific than the `sym` method above, so `sol[:, j]`
+# dispatches here.
+@adjoint function Base.getindex(VA::ODESolution, ::Colon, j::Integer)
+    function ODESolution_colon_getindex_pullback(Δ)
+        Δ′ = map(enumerate(VA.u)) do (k, x)
+            if k == j
+                δu = zero(x)
+                copyto!(δu, Δ)
+                δu
+            else
+                Fill(zero(eltype(x)), size(x))
+            end
+        end
+        return (Δ′, nothing, nothing)
+    end
+    return VA[:, j], ODESolution_colon_getindex_pullback
+end
+
 @adjoint function EnsembleSolution(sim, time, converged, stats)
     out = EnsembleSolution(sim, time, converged, stats)
     function EnsembleSolution_adjoint(p̄::AbstractArray{T, N}) where {T, N}
         arrarr = [
             [
-                    p̄[ntuple(x -> Colon(), Val(N - 2))..., j, i]
+                p̄[ntuple(x -> Colon(), Val(N - 2))..., j, i]
                     for j in 1:size(p̄)[end - 1]
-                ] for i in 1:size(p̄)[end]
+            ] for i in 1:size(p̄)[end]
         ]
         (EnsembleSolution(arrarr, 0.0, true, stats), nothing, nothing, nothing)
     end
@@ -101,7 +123,7 @@ end
                 δu[front_inds...] = Δ
                 δu
             else
-                Zygote.FillArrays.Fill(zero(eltype(x)), size(x))
+                Fill(zero(eltype(x)), size(x))
             end
         end
         return (Δ′, nothing)
@@ -186,8 +208,14 @@ end
 # vector-of-vectors (`sol[syms]`) or a `length(syms) × ntime` matrix
 # (`sol[syms, :]`); `not_obs_grads`/`_getindex_cotangent` handle both.
 function odesolution_getindex_cotangent(VA, sym, Δ)
-    sym = sym isa Tuple ? collect(sym) : sym
+    # An array symbol (e.g. `x` for `@variables x(t)[1:2]`) is scattered as its
+    # scalar components.
+    sym = sym isa Tuple || symbolic_type(sym) === ArraySymbolic() ? vec(collect(sym)) : sym
     i = map(x -> symbolic_type(x) != NotSymbolic() ? variable_index(VA, x) : x, sym)
+    # Timesteps the loss never reads (e.g. `sol[syms][end]`) arrive as `nothing`.
+    if !(Δ isa AbstractMatrix) && any(isnothing, Δ)
+        Δ = map(δ -> δ === nothing ? zeros(eltype(VA), length(sym)) : δ, Δ)
+    end
 
     obs_idx = findall(s -> is_observed(VA, s), sym)
     not_obs_idx = setdiff(1:length(sym), obs_idx)
@@ -347,7 +375,7 @@ function unwrap_map_cotangent(Δ)
 end
 
 function ∇tmap(cx, f, args...)
-    ys_and_backs = SciMLBase.tmap((args...) -> Zygote._pullback(cx, f, args...), args...)
+    ys_and_backs = SciMLBase.tmap((args...) -> ZygoteRules._pullback(cx, f, args...), args...)
     return if isempty(ys_and_backs)
         ys_and_backs, _ -> (NoTangent(), NoTangent())
     else
@@ -365,7 +393,7 @@ end
 
 function ∇responsible_map(cx, f, args...)
     ys_and_backs = SciMLBase.responsible_map(
-        (args...) -> Zygote._pullback(cx, f, args...),
+        (args...) -> ZygoteRules._pullback(cx, f, args...),
         args...
     )
     return if isempty(ys_and_backs)

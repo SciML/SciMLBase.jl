@@ -1,10 +1,182 @@
 using Test, SciMLBase
+using ConstructionBase: setproperties
 using LinearAlgebra
+using RecursiveArrayTools: DiffEqArray
 using StaticArrays
+import SymbolicIndexingInterface
+using SymbolicIndexingInterface:
+    ParameterTimeseriesCollection, SymbolCache, Timeseries, get_parameter_timeseries_collection,
+    is_observed, is_parameter_timeseries, is_variable
+
+struct ConvertibleRetcode
+    value::ReturnCode.T
+end
+
+Base.convert(::Type{ReturnCode.T}, retcode::ConvertibleRetcode) = retcode.value
 
 @testset "getindex" begin
     u = rand(1)
     @test SciMLBase.build_linear_solution(nothing, u, zeros(1), nothing)[] == u[]
+end
+
+@testset "ReturnCode success classification" begin
+    successful = (
+        ReturnCode.Success,
+        ReturnCode.Terminated,
+        ReturnCode.ExactSolutionLeft,
+        ReturnCode.ExactSolutionRight,
+        ReturnCode.FloatingPointLimit,
+        ReturnCode.StalledSuccess,
+    )
+    unsuccessful = filter(code -> code ∉ successful, instances(ReturnCode.T))
+
+    @test all(SciMLBase.successful_retcode, successful)
+    @test all(!SciMLBase.successful_retcode(code) for code in unsuccessful)
+    @test ReturnCode.Default in unsuccessful
+    @test ReturnCode.Stalled in unsuccessful
+    @test SciMLBase.successful_retcode(ConvertibleRetcode(ReturnCode.Success))
+    @test !SciMLBase.successful_retcode(ConvertibleRetcode(ReturnCode.MaxIters))
+end
+
+struct DownstreamLikeSolution
+    retcode::SciMLBase.ReturnCode.T
+    payload::Symbol
+end
+
+SciMLBase.solution_new_retcode(sol::DownstreamLikeSolution, retcode) =
+    DownstreamLikeSolution(retcode, sol.payload)
+
+@testset "solution_new_retcode extension contract" begin
+    binding = Base.Docs.Binding(SciMLBase, :solution_new_retcode)
+    @test Base.Docs.meta(SciMLBase)[binding].order == [Union{}]
+
+    doc = (@doc SciMLBase.solution_new_retcode)
+    @test occursin("Solver packages extend this generic", sprint(show, doc))
+
+    sol = DownstreamLikeSolution(ReturnCode.Default, :payload)
+    updated = SciMLBase.solution_new_retcode(sol, ReturnCode.Success)
+    @test updated.retcode === ReturnCode.Success
+    @test updated.payload === sol.payload
+end
+
+@testset "NonlinearSolution retcode type parameter" begin
+    u = [1.0, 2.0]
+    resid = [0.0, 0.0]
+    nlsol = SciMLBase.NonlinearSolution(
+        u, resid, nothing, nothing, ReturnCode.Success,
+        nothing, nothing, nothing, nothing, nothing
+    )
+    @test fieldtype(typeof(nlsol), :retcode) === ReturnCode.T
+    @test SciMLBase.successful_retcode(nlsol)
+
+    wrapped_retcode = Ref(ReturnCode.MaxIters)
+    wrapped_sol = SciMLBase.solution_new_retcode(nlsol, wrapped_retcode)
+    @test wrapped_sol.retcode === wrapped_retcode
+    @test fieldtype(typeof(wrapped_sol), :retcode) === typeof(wrapped_retcode)
+
+    carried = SciMLBase.solution_new_retcode(nlsol, ConvertibleRetcode(ReturnCode.Success))
+    @test fieldtype(typeof(carried), :retcode) === ConvertibleRetcode
+    @test SciMLBase.successful_retcode(carried)
+
+    @test fieldtype(
+        typeof(SciMLBase.sensitivity_solution(wrapped_sol, u)), :retcode
+    ) === typeof(wrapped_retcode)
+
+    # `NonlinearSolution{...}` spelled with the ten non-`RC` parameters still
+    # constructs, inferring `RC` from the `retcode` argument.
+    compat_sol = SciMLBase.NonlinearSolution{
+        Float64, 1, typeof(u), typeof(resid), Nothing, Nothing,
+        Any, Nothing, Nothing, Nothing,
+    }(
+        u, resid, nothing, nothing, ReturnCode.Success, [0.1, 0.2],
+        nothing, nothing, nothing, nothing
+    )
+    @test fieldtype(typeof(compat_sol), :retcode) === ReturnCode.T
+    @test compat_sol.original == [0.1, 0.2]
+end
+
+struct MockParameterTimeseriesSolution <:
+    SciMLBase.AbstractODESolution{Float64, 2, Vector{Vector{Float64}}}
+    discretes::ParameterTimeseriesCollection
+end
+
+SymbolicIndexingInterface.is_parameter_timeseries(::Type{MockParameterTimeseriesSolution}) =
+    Timeseries()
+SymbolicIndexingInterface.get_parameter_timeseries_collection(
+    sol::MockParameterTimeseriesSolution
+) = sol.discretes
+
+@testset "Discrete parameter storage uses the SII interface" begin
+    discrete = DiffEqArray([[1.0]], [0.0])
+    sol = MockParameterTimeseriesSolution(ParameterTimeseriesCollection((discrete,), ()))
+
+    @test is_parameter_timeseries(sol) == Timeseries()
+    @test get_parameter_timeseries_collection(sol) === sol.discretes
+
+    SciMLBase.save_discretes!(sol, 1.0, [2.0], 1)
+    @test discrete.t == [0.0, 1.0]
+    @test discrete.u == [[1.0], [2.0]]
+end
+
+@testset "Holding a discrete without a saved value at the time is an error" begin
+    @test SciMLBase.hold_discrete([[1.0], [2.0]], [0.0, 0.5], 0.7).u == [[2.0]]
+    caught(f) =
+    try
+        f()
+        nothing
+    catch err
+        err
+    end
+    err = caught(() -> SciMLBase.hold_discrete(Vector{Float64}[], Float64[], 0.7))
+    @test err isa ErrorException
+    @test occursin("none of its values were saved", err.msg)
+    err = caught(() -> SciMLBase.hold_discrete([[1.0]], [0.5], 0.2))
+    @test err isa ErrorException
+    @test occursin("before initial save 0.5", err.msg)
+end
+
+@testset "ODESolution property replacement preserves state metadata" begin
+    f = (u, p, t) -> nothing
+
+    null_prob = ODEProblem(f, nothing, (0.0, 1.0))
+    null_sol = SciMLBase.build_solution(
+        null_prob, :NoAlgorithm, [0.0, 1.0], [nothing, nothing]; interp = nothing
+    )
+    @test null_sol isa ODESolution{Any, 2}
+
+    for updated in (
+            setproperties(null_sol, (retcode = ReturnCode.Success,)),
+            SciMLBase.solution_new_retcode(null_sol, ReturnCode.Success),
+        )
+        @test typeof(updated) === typeof(null_sol)
+        @test updated.u === null_sol.u
+        @test updated.retcode == ReturnCode.Success
+    end
+
+    wrapped_retcode = Ref(ReturnCode.MaxIters)
+    wrapped_sol = SciMLBase.solution_new_retcode(null_sol, wrapped_retcode)
+    @test wrapped_sol.retcode === wrapped_retcode
+    @test fieldtype(typeof(wrapped_sol), :retcode) === typeof(wrapped_retcode)
+    @test typeof(setproperties(null_sol, (u = copy(null_sol.u),))) === typeof(null_sol)
+    no_saved_states = setproperties(null_sol, (u = nothing,))
+    @test no_saved_states isa ODESolution{Any, 2}
+    @test no_saved_states.u === nothing
+
+    for u0 in (1.0, [1.0, 2.0])
+        prob = ODEProblem(f, u0, (0.0, 1.0))
+        sol = SciMLBase.build_solution(
+            prob, :NoAlgorithm, [0.0], [deepcopy(u0)]; interp = nothing
+        )
+        for updated in (
+                setproperties(sol, (retcode = ReturnCode.Success,)),
+                SciMLBase.solution_new_retcode(sol, ReturnCode.Success),
+            )
+            @test typeof(updated) === typeof(sol)
+            @test updated.u === sol.u
+            @test updated.retcode == ReturnCode.Success
+        end
+        @test typeof(setproperties(sol, (u = copy(sol.u),))) === typeof(sol)
+    end
 end
 
 @testset "A * sol for AbstractNoTimeSolution" begin
@@ -96,6 +268,63 @@ end
     @test all(size(v, 1) > 0 for v in plot_vecs)
 end
 
+# #360: check plot dims from transform output, not idxs input arity.
+@testset "plot idxs with mixed input arity but matching output dims (#360)" begin
+    f = ODEFunction((du, u, p, t) -> (du .= -u))
+    t = collect(0.0:0.25:1.0)
+    u = [[1.0, 2.0, 10.0 + tt, 20.0 + 2tt] for tt in t]
+    ode = ODEProblem(f, u[1], (t[1], t[end]))
+    sol = SciMLBase.build_solution(ode, :NoAlgorithm, t, u)
+
+    adder(tt, a, b) = (tt, a + b)
+    adder3(tt, a, b) = (tt, a, b)
+    g(tt::Float64, x::Float64) = (tt, x)
+    dom(tt, x) = (tt, sqrt(x - 2))
+
+    function plot_sparse(idxs)
+        int_vars = SciMLBase.interpret_vars(idxs, sol)
+        return SciMLBase.diffeq_to_arrays(
+            sol, false, false, 100, nothing, int_vars, :identity, nothing
+        )
+    end
+
+    u3 = [uu[3] for uu in u]
+    u3pu4 = [uu[3] + uu[4] for uu in u]
+
+    for idxs in ([3, (adder, 0, 3, 4)], [(0, 3), (adder, 0, 3, 4)])
+        plot_vecs, labels = plot_sparse(idxs)
+        @test length(plot_vecs) == 2
+        @test size(plot_vecs[1], 2) == 2
+        @test plot_vecs[1][:, 1] ≈ t
+        @test plot_vecs[2][:, 1] ≈ u3
+        @test plot_vecs[1][:, 2] ≈ t
+        @test plot_vecs[2][:, 2] ≈ u3pu4
+        @test labels == ["u[3]", "f(t,u[3],u[4])"]
+    end
+
+    _, labels01 = plot_sparse((0, 1))
+    @test labels01 == ["u[1]"]
+
+    plot_vecs_g, labels_g = plot_sparse([(g, 0, 3)])
+    @test plot_vecs_g[1][:, 1] ≈ t
+    @test plot_vecs_g[2][:, 1] ≈ u3
+    @test labels_g == ["f(t,u[3])"]
+
+    plot_vecs_dom, labels_dom = plot_sparse([(dom, 0, 3)])
+    @test plot_vecs_dom[1][:, 1] ≈ t
+    @test plot_vecs_dom[2][:, 1] ≈ sqrt.(u3 .- 2)
+    @test labels_dom == ["f(t,u[3])"]
+
+    err = try
+        plot_sparse([3, (adder3, 0, 3, 4)])
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError
+    @test occursin("output dimension", sprint(showerror, err))
+end
+
 @testset "interpolate empty ODE solution" begin
     f = (u, p, t) -> -u
     ode = ODEProblem(f, 1.0, (0.0, 1.0))
@@ -182,4 +411,49 @@ end
     # And when the concrete nlsol type is known at the call site, inference
     # must produce a fully concrete ODESolution type.
     @inferred bvde_like(odesol, nlsol)
+end
+
+@testset "save_idxs rejects observed quantities" begin
+    # SymbolCache treats Expr as observed (SII). Full MTK observed coverage is
+    # in test/downstream/solution_interface.jl.
+    sc = SymbolCache([:x, :y], [:p], :t)
+    p = [0.5]
+    obs = :(x + y)
+    @test is_observed(sc, obs)
+    @test !is_variable(sc, obs)
+
+    err = try
+        SciMLBase.SavedSubsystem(sc, p, [obs])
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError
+    msg = sprint(showerror, err)
+    @test occursin("observed", msg)
+    @test occursin("1036", msg)
+    @test occursin("SavingCallback", msg)
+
+    # Direct helper used by both SavedSubsystem and translate_symbolic_save_idxs.
+    err_helper = SciMLBase._invalid_save_idxs_symbol_error(sc, obs)
+    @test err_helper isa ArgumentError
+    @test occursin("observed", sprint(showerror, err_helper))
+
+    # Non-observed garbage still uses the generic rejection path.
+    err3 = try
+        SciMLBase.SavedSubsystem(sc, p, [:not_a_state])
+        nothing
+    catch e
+        e
+    end
+    @test err3 isa ArgumentError
+    @test occursin(
+        "Can only save variables and timeseries parameters", sprint(showerror, err3)
+    )
+    @test !occursin("observed variables via `save_idxs`", sprint(showerror, err3))
+
+    # State selection still works.
+    ss = SciMLBase.SavedSubsystem(sc, p, [:x])
+    @test ss isa SciMLBase.SavedSubsystem
+    @test SciMLBase.get_saved_state_idxs(ss) == [1]
 end
