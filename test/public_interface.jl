@@ -962,3 +962,135 @@ if isdefined(Base, :ispublic)
         end
     end
 end
+
+struct AlgSpecDummyAlg <: SciMLBase.AbstractODEAlgorithm end
+struct AlgSpecParamAlg{T} <: SciMLBase.AbstractODEAlgorithm
+    param::T
+end
+AlgSpecParamAlg(; param = 1) = AlgSpecParamAlg(param)
+struct AlgSpecUnregisteredAlg <: SciMLBase.AbstractODEAlgorithm end
+struct AlgSpecDummyProblem <: SciMLBase.AbstractODEProblem{Vector{Float64}, false, Nothing} end
+
+SciMLBase.alg_spec(::Type{<:AlgSpecDummyAlg}) = SciMLBase.ODEAlgSpec(
+    id = :dummy_alg,
+    name = "DummyAlg",
+    families = (:explicit_rk,),
+    domains = (:nonstiff,),
+    coverage = :core,
+    dense = true,
+    static = false,
+)
+
+SciMLBase.alg_spec(::Type{<:AlgSpecDummyProblem}, ::Type{<:AlgSpecDummyAlg}) =
+    SciMLBase.ODEAlgSpec(
+    id = :dummy_alg_prob_override,
+    name = "DummyAlgOverride",
+    families = (:explicit_rk,),
+    domains = (:stiff,),
+    coverage = :recommended,
+)
+
+SciMLBase.alg_spec(::Type{<:AlgSpecParamAlg}) = (
+    SciMLBase.ODEAlgSpec(
+        id = :param_alg_a,
+        families = (:bdf,),
+        domains = (:stiff,),
+        coverage = :recommended,
+        kwargs = (param = 1,),
+    ),
+    SciMLBase.ODEAlgSpec(
+        id = :param_alg_b,
+        families = (:bdf,),
+        domains = (:stiff,),
+        coverage = :comprehensive,
+        kwargs = (param = 2,),
+    ),
+)
+
+@testset "alg_spec trait" begin
+    @test Base.ispublic(SciMLBase, :AbstractAlgSpec)
+    @test Base.ispublic(SciMLBase, :ODEAlgSpec)
+    @test Base.ispublic(SciMLBase, :alg_spec)
+    @test Base.Docs.hasdoc(SciMLBase, :AbstractAlgSpec)
+    @test Base.Docs.hasdoc(SciMLBase, :ODEAlgSpec)
+    @test Base.Docs.hasdoc(SciMLBase, :alg_spec)
+
+    @test SciMLBase.alg_spec(AlgSpecUnregisteredAlg) === nothing
+    @test SciMLBase.alg_spec(AlgSpecUnregisteredAlg()) === nothing
+    @test SciMLBase.alg_spec(AlgSpecDummyProblem, AlgSpecUnregisteredAlg) === nothing
+
+    @test_throws ArgumentError SciMLBase.ODEAlgSpec(id = :bad, coverage = :invalid)
+
+    spec = SciMLBase.alg_spec(AlgSpecDummyAlg)
+    @test spec isa SciMLBase.AbstractAlgSpec
+    @test spec isa SciMLBase.ODEAlgSpec
+    @test spec.id === :dummy_alg
+    @test spec.coverage === :core
+    @test spec.mass_matrix === true
+    @test SciMLBase.alg_spec(AlgSpecDummyAlg()) == spec
+
+    prob_spec = SciMLBase.alg_spec(AlgSpecDummyProblem(), AlgSpecDummyAlg())
+    @test prob_spec.id === :dummy_alg_prob_override
+    @test SciMLBase.alg_spec(AlgSpecDummyProblem, AlgSpecDummyAlg) == prob_spec
+    # 2-arg form delegates to 1-arg form when no problem-type override exists
+    @test SciMLBase.alg_spec(AlgSpecDummyProblem(), AlgSpecParamAlg()) ==
+        SciMLBase.alg_spec(AlgSpecParamAlg)
+
+    mspec = SciMLBase.alg_spec(AlgSpecParamAlg)
+    @test mspec isa Tuple
+    @test length(mspec) == 2
+    @test all(x -> x isa SciMLBase.ODEAlgSpec, mspec)
+    @test SciMLBase.alg_spec(AlgSpecParamAlg()) == mspec
+
+    @test length(methods(SciMLBase.alg_spec)) >= 5
+end
+
+struct AlgSpecDummySDE <: SciMLBase.AbstractSDEAlgorithm end
+struct AlgSpecDummyNonlinear <: SciMLBase.AbstractNonlinearAlgorithm end
+struct AlgSpecDummyOptimization <: SciMLBase.AbstractOptimizationAlgorithm end
+struct AlgSpecDummyLinear <: SciMLBase.AbstractLinearAlgorithm end
+
+SciMLBase.alg_spec(::Type{<:AlgSpecDummySDE}) = SciMLBase.SDEAlgSpec(
+    id = :dummy_sde, families = (:srk,), coverage = :core, dense = false,
+)
+SciMLBase.alg_spec(::Type{<:AlgSpecDummyNonlinear}) = SciMLBase.NonlinearAlgSpec(
+    id = :dummy_nl, families = (:newton,), coverage = :core, nlls = true, sparse_jac = true,
+)
+SciMLBase.alg_spec(::Type{<:AlgSpecDummyOptimization}) = SciMLBase.OptimizationAlgSpec(
+    id = :dummy_opt, families = (:quasi_newton,), coverage = :core, global_opt = true,
+)
+SciMLBase.alg_spec(::Type{<:AlgSpecDummyLinear}) = SciMLBase.LinearAlgSpec(
+    id = :dummy_lin, families = (:krylov,), coverage = :core, iterative = true, gpu = true,
+)
+
+@testset "Domain-specific AlgSpec structs" begin
+    for name in (
+            :SDEAlgSpec, :NonlinearAlgSpec, :OptimizationAlgSpec, :LinearAlgSpec,
+        )
+        @test Base.ispublic(SciMLBase, name)
+        @test Base.Docs.hasdoc(SciMLBase, name)
+        @test getfield(SciMLBase, name) <: SciMLBase.AbstractAlgSpec
+    end
+
+    sde = SciMLBase.alg_spec(AlgSpecDummySDE)
+    @test sde isa SciMLBase.SDEAlgSpec
+    @test sde.dense === false && sde.domains == (:nonstiff,)
+    @test SciMLBase.alg_spec(AlgSpecDummySDE()) == sde
+
+    nl = SciMLBase.alg_spec(AlgSpecDummyNonlinear)
+    @test nl isa SciMLBase.NonlinearAlgSpec
+    @test nl.nlls && nl.sparse_jac && !nl.static && nl.domains == (:nonlinear,)
+
+    opt = SciMLBase.alg_spec(AlgSpecDummyOptimization)
+    @test opt isa SciMLBase.OptimizationAlgSpec
+    @test opt.global_opt && !opt.derivative_free && opt.domains == (:optimization,)
+
+    lin = SciMLBase.alg_spec(AlgSpecDummyLinear)
+    @test lin isa SciMLBase.LinearAlgSpec
+    @test lin.iterative && lin.gpu && !lin.spd_only && lin.domains == (:linear,)
+
+    @test_throws ArgumentError SciMLBase.SDEAlgSpec(id = :bad, coverage = :nope)
+    @test_throws ArgumentError SciMLBase.NonlinearAlgSpec(id = :bad, coverage = :nope)
+    @test_throws ArgumentError SciMLBase.OptimizationAlgSpec(id = :bad, coverage = :nope)
+    @test_throws ArgumentError SciMLBase.LinearAlgSpec(id = :bad, coverage = :nope)
+end

@@ -566,3 +566,358 @@ than silently falling back to global randomness. The conservative default is
 """
 supports_solve_rng(::AbstractSciMLProblem, alg) = false
 supports_solve_rng(prob, alg) = false  # fallback for non-problem types (e.g., Vector of problems)
+
+"""
+    AbstractAlgSpec
+
+Abstract supertype for domain-specific declarative solver metadata specifications returned by
+[`alg_spec`](@ref). Each problem domain (ODEs, nonlinear systems, optimization, linear
+solvers, etc.) defines a concrete subtype with validated domain fields so downstream
+tooling can inspect and dispatch on typed specifications without schema drift.
+"""
+abstract type AbstractAlgSpec end
+
+"""
+    ODEAlgSpec(; id, name = String(id), provider = nothing, families = (),
+        domains = (:nonstiff,), coverage = :recommended, roles = (), tags = (),
+        dense = true, static = false, autodiff = nothing, mass_matrix = true,
+        kwargs = NamedTuple(), constructor = nothing, applicable = nothing)
+
+Declarative metadata specification (`<: AbstractAlgSpec`) for ordinary differential
+equation and DAE algorithms.
+
+- `id::Symbol`: stable identifier for solver selection, plans, and exclusions.
+- `name::String`: human-readable display label (defaults to `String(id)`).
+- `provider::Union{Nothing, Symbol}`: optional provider identifier (inferred from module when `nothing`).
+- `families::Tuple{Vararg{Symbol}}`: method family tags (e.g. `(:explicit_rk,)`, `(:bdf, :multistep)`).
+- `domains::Tuple{Vararg{Symbol}}`: applicability domains (e.g. `(:nonstiff,)`, `(:stiff,)`).
+- `coverage::Symbol`: preset tier (`:core`, `:recommended`, or `:comprehensive`).
+- `roles::Tuple{Vararg{Symbol}}`: optional preset roles (`:recommended`, `:reference`).
+- `tags::Tuple{Vararg{Symbol}}`: extra metadata tags (e.g. `(:simd,)`, `(:external,)`).
+- `dense::Bool`: whether dense output / continuous interpolation is supported.
+- `static::Bool`: whether out-of-place `StaticArrays` / immutable problems are supported.
+- `autodiff::Union{Nothing, Bool}`: Jacobian AD support (`nothing` lets consumers infer from struct fields).
+- `mass_matrix::Bool`: whether problems with nontrivial mass matrices are supported.
+- `kwargs`: default keyword arguments forwarded to the solver constructor.
+- `constructor`: optional zero-argument or `(ctx, env) -> alg` factory overriding `T(; kwargs...)`.
+- `applicable`: optional predicate `ctx -> Bool` or `ctx -> (Bool, String)` filtering contexts.
+"""
+struct ODEAlgSpec{K, F, A} <: AbstractAlgSpec
+    id::Symbol
+    name::String
+    provider::Union{Nothing, Symbol}
+    families::Tuple{Vararg{Symbol}}
+    domains::Tuple{Vararg{Symbol}}
+    coverage::Symbol
+    roles::Tuple{Vararg{Symbol}}
+    tags::Tuple{Vararg{Symbol}}
+    dense::Bool
+    static::Bool
+    autodiff::Union{Nothing, Bool}
+    mass_matrix::Bool
+    kwargs::K
+    constructor::F
+    applicable::A
+end
+
+function ODEAlgSpec(;
+        id::Symbol,
+        name::AbstractString = String(id),
+        provider::Union{Nothing, Symbol} = nothing,
+        families = (),
+        domains = (:nonstiff,),
+        coverage::Symbol = :recommended,
+        roles = (),
+        tags = (),
+        dense::Bool = true,
+        static::Bool = false,
+        autodiff::Union{Nothing, Bool} = nothing,
+        mass_matrix::Bool = true,
+        kwargs = NamedTuple(),
+        constructor = nothing,
+        applicable = nothing,
+    )
+    coverage in (:core, :recommended, :comprehensive) || throw(
+        ArgumentError(
+            "Unknown coverage level :$coverage; expected :core, :recommended, or :comprehensive"
+        )
+    )
+    return ODEAlgSpec(
+        id,
+        String(name),
+        provider,
+        Tuple{Vararg{Symbol}}(families),
+        Tuple{Vararg{Symbol}}(domains),
+        coverage,
+        Tuple{Vararg{Symbol}}(roles),
+        Tuple{Vararg{Symbol}}(tags),
+        dense,
+        static,
+        autodiff,
+        mass_matrix,
+        kwargs,
+        constructor,
+        applicable,
+    )
+end
+
+_spec_symbols(x) = Tuple{Vararg{Symbol}}(x)
+
+function _check_spec_coverage(coverage::Symbol)
+    coverage in (:core, :recommended, :comprehensive) || throw(
+        ArgumentError(
+            "Unknown coverage level :$coverage; expected :core, :recommended, or :comprehensive"
+        )
+    )
+    return coverage
+end
+
+"""
+    SDEAlgSpec(; id, name = String(id), provider = nothing, families = (),
+        domains = (:nonstiff,), coverage = :recommended, roles = (), tags = (),
+        dense = true, static = false, autodiff = nothing, kwargs = NamedTuple(),
+        constructor = nothing, applicable = nothing)
+
+Declarative metadata specification (`<: AbstractAlgSpec`) for stochastic differential
+equation algorithms. Fields shared with [`ODEAlgSpec`](@ref) have the same meaning. Existing
+traits such as [`alg_interpretation`](@ref), [`isadaptive`](@ref), and `alg_order` are not
+duplicated here.
+"""
+struct SDEAlgSpec{K, F, A} <: AbstractAlgSpec
+    id::Symbol
+    name::String
+    provider::Union{Nothing, Symbol}
+    families::Tuple{Vararg{Symbol}}
+    domains::Tuple{Vararg{Symbol}}
+    coverage::Symbol
+    roles::Tuple{Vararg{Symbol}}
+    tags::Tuple{Vararg{Symbol}}
+    dense::Bool
+    static::Bool
+    autodiff::Union{Nothing, Bool}
+    kwargs::K
+    constructor::F
+    applicable::A
+end
+
+function SDEAlgSpec(;
+        id::Symbol,
+        name::AbstractString = String(id),
+        provider::Union{Nothing, Symbol} = nothing,
+        families = (),
+        domains = (:nonstiff,),
+        coverage::Symbol = :recommended,
+        roles = (),
+        tags = (),
+        dense::Bool = true,
+        static::Bool = false,
+        autodiff::Union{Nothing, Bool} = nothing,
+        kwargs = NamedTuple(),
+        constructor = nothing,
+        applicable = nothing,
+    )
+    return SDEAlgSpec(
+        id, String(name), provider, _spec_symbols(families), _spec_symbols(domains),
+        _check_spec_coverage(coverage), _spec_symbols(roles), _spec_symbols(tags),
+        dense, static, autodiff, kwargs, constructor, applicable,
+    )
+end
+
+"""
+    NonlinearAlgSpec(; id, name = String(id), provider = nothing, families = (),
+        domains = (:nonlinear,), coverage = :recommended, roles = (), tags = (),
+        nlls = false, sparse_jac = false, static = false, autodiff = nothing,
+        kwargs = NamedTuple(), constructor = nothing, applicable = nothing)
+
+Declarative metadata specification (`<: AbstractAlgSpec`) for nonlinear solvers
+(`AbstractNonlinearAlgorithm` and `AbstractIntervalNonlinearAlgorithm`).
+
+- `domains`: e.g. `(:nonlinear,)`, `(:nlls,)`, `(:interval,)`.
+- `nlls::Bool`: supports nonlinear least squares problems.
+- `sparse_jac::Bool`: exploits sparse Jacobians.
+- `static::Bool`: supports out-of-place `StaticArrays` problems.
+- `autodiff::Union{Nothing, Bool}`: Jacobian AD support (`nothing` lets consumers infer it).
+"""
+struct NonlinearAlgSpec{K, F, A} <: AbstractAlgSpec
+    id::Symbol
+    name::String
+    provider::Union{Nothing, Symbol}
+    families::Tuple{Vararg{Symbol}}
+    domains::Tuple{Vararg{Symbol}}
+    coverage::Symbol
+    roles::Tuple{Vararg{Symbol}}
+    tags::Tuple{Vararg{Symbol}}
+    nlls::Bool
+    sparse_jac::Bool
+    static::Bool
+    autodiff::Union{Nothing, Bool}
+    kwargs::K
+    constructor::F
+    applicable::A
+end
+
+function NonlinearAlgSpec(;
+        id::Symbol,
+        name::AbstractString = String(id),
+        provider::Union{Nothing, Symbol} = nothing,
+        families = (),
+        domains = (:nonlinear,),
+        coverage::Symbol = :recommended,
+        roles = (),
+        tags = (),
+        nlls::Bool = false,
+        sparse_jac::Bool = false,
+        static::Bool = false,
+        autodiff::Union{Nothing, Bool} = nothing,
+        kwargs = NamedTuple(),
+        constructor = nothing,
+        applicable = nothing,
+    )
+    return NonlinearAlgSpec(
+        id, String(name), provider, _spec_symbols(families), _spec_symbols(domains),
+        _check_spec_coverage(coverage), _spec_symbols(roles), _spec_symbols(tags),
+        nlls, sparse_jac, static, autodiff, kwargs, constructor, applicable,
+    )
+end
+
+"""
+    OptimizationAlgSpec(; id, name = String(id), provider = nothing, families = (),
+        domains = (:optimization,), coverage = :recommended, roles = (), tags = (),
+        global_opt = false, derivative_free = false, stochastic = false,
+        kwargs = NamedTuple(), constructor = nothing, applicable = nothing)
+
+Declarative metadata specification (`<: AbstractAlgSpec`) for optimization solvers
+(`AbstractOptimizationAlgorithm`).
+
+- `global_opt::Bool`: targets global rather than local optima.
+- `derivative_free::Bool`: does not need gradients.
+- `stochastic::Bool`: uses randomness internally.
+
+Bounds, constraints, and derivative requirements are already captured by the existing
+`allowsbounds`, `requiresbounds`, `allowsconstraints`, `requiresgradient`, and
+`requireshessian` traits and are not duplicated here.
+"""
+struct OptimizationAlgSpec{K, F, A} <: AbstractAlgSpec
+    id::Symbol
+    name::String
+    provider::Union{Nothing, Symbol}
+    families::Tuple{Vararg{Symbol}}
+    domains::Tuple{Vararg{Symbol}}
+    coverage::Symbol
+    roles::Tuple{Vararg{Symbol}}
+    tags::Tuple{Vararg{Symbol}}
+    global_opt::Bool
+    derivative_free::Bool
+    stochastic::Bool
+    kwargs::K
+    constructor::F
+    applicable::A
+end
+
+function OptimizationAlgSpec(;
+        id::Symbol,
+        name::AbstractString = String(id),
+        provider::Union{Nothing, Symbol} = nothing,
+        families = (),
+        domains = (:optimization,),
+        coverage::Symbol = :recommended,
+        roles = (),
+        tags = (),
+        global_opt::Bool = false,
+        derivative_free::Bool = false,
+        stochastic::Bool = false,
+        kwargs = NamedTuple(),
+        constructor = nothing,
+        applicable = nothing,
+    )
+    return OptimizationAlgSpec(
+        id, String(name), provider, _spec_symbols(families), _spec_symbols(domains),
+        _check_spec_coverage(coverage), _spec_symbols(roles), _spec_symbols(tags),
+        global_opt, derivative_free, stochastic, kwargs, constructor, applicable,
+    )
+end
+
+"""
+    LinearAlgSpec(; id, name = String(id), provider = nothing, families = (),
+        domains = (:linear,), coverage = :recommended, roles = (), tags = (),
+        sparse = false, iterative = false, spd_only = false, gpu = false,
+        kwargs = NamedTuple(), constructor = nothing, applicable = nothing)
+
+Declarative metadata specification (`<: AbstractAlgSpec`) for linear solvers
+(`AbstractLinearAlgorithm`).
+
+- `sparse::Bool`: exploits sparse matrices.
+- `iterative::Bool`: Krylov / matrix-free iterative method.
+- `spd_only::Bool`: requires symmetric positive definite matrices.
+- `gpu::Bool`: supports GPU arrays.
+"""
+struct LinearAlgSpec{K, F, A} <: AbstractAlgSpec
+    id::Symbol
+    name::String
+    provider::Union{Nothing, Symbol}
+    families::Tuple{Vararg{Symbol}}
+    domains::Tuple{Vararg{Symbol}}
+    coverage::Symbol
+    roles::Tuple{Vararg{Symbol}}
+    tags::Tuple{Vararg{Symbol}}
+    sparse::Bool
+    iterative::Bool
+    spd_only::Bool
+    gpu::Bool
+    kwargs::K
+    constructor::F
+    applicable::A
+end
+
+function LinearAlgSpec(;
+        id::Symbol,
+        name::AbstractString = String(id),
+        provider::Union{Nothing, Symbol} = nothing,
+        families = (),
+        domains = (:linear,),
+        coverage::Symbol = :recommended,
+        roles = (),
+        tags = (),
+        sparse::Bool = false,
+        iterative::Bool = false,
+        spd_only::Bool = false,
+        gpu::Bool = false,
+        kwargs = NamedTuple(),
+        constructor = nothing,
+        applicable = nothing,
+    )
+    return LinearAlgSpec(
+        id, String(name), provider, _spec_symbols(families), _spec_symbols(domains),
+        _check_spec_coverage(coverage), _spec_symbols(roles), _spec_symbols(tags),
+        sparse, iterative, spd_only, gpu, kwargs, constructor, applicable,
+    )
+end
+
+
+"""
+    alg_spec(::Type{T}) -> Union{Nothing, AbstractAlgSpec, Tuple}
+    alg_spec(alg) -> Union{Nothing, AbstractAlgSpec, Tuple}
+    alg_spec(::Type{<:AbstractSciMLProblem}, ::Type{T}) -> Union{Nothing, AbstractAlgSpec, Tuple}
+    alg_spec(prob::AbstractSciMLProblem, alg) -> Union{Nothing, AbstractAlgSpec, Tuple}
+
+Declarative metadata specification trait for solver algorithm types across SciML
+domains (`AbstractODEAlgorithm`, `AbstractNonlinearAlgorithm`,
+`AbstractOptimizationAlgorithm`, `AbstractLinearAlgorithm`, etc.). Downstream tooling can
+use `alg_spec` for solver discovery, auto-selection, tagging, benchmarking, UI/docs
+generation, and capability filtering without instantiating solvers.
+
+Solver packages define a primary method dispatching on `::Type{<:MyAlg}` returning a
+domain-specific `<: AbstractAlgSpec` struct (such as [`ODEAlgSpec`](@ref)) or a tuple of
+specs when one solver exposes multiple standard configurations. When a solver behaves
+differently for specific problem types (e.g., `SplitODEProblem` or
+`NonlinearLeastSquaresProblem`), packages may also specialize
+`alg_spec(::Type{<:SpecificProblem}, ::Type{<:MyAlg})`; by default, the 2-argument
+problem-aware form delegates to the 1-argument `alg_spec(T)`. Wrapper packages may also
+define methods for unwrapped foreign solver types.
+
+The default for unregistered types is `nothing`.
+"""
+alg_spec(::Type) = nothing
+alg_spec(::Type{<:AbstractSciMLProblem}, ::Type{T}) where {T} = alg_spec(T)
+alg_spec(alg) = alg_spec(typeof(alg))
+alg_spec(prob::AbstractSciMLProblem, alg) = alg_spec(typeof(prob), typeof(alg))
