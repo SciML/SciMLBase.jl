@@ -697,11 +697,11 @@ function _remake_odeproblem(
         # Splat as NamedTuples (not the `Pairs` directly) to keep the lowered
         # kwarg merges off the invalidation-prone `merge(::Any, ::Pairs)` path.
         ODEProblem{iip}(
-            f, newu0, tspan, newp, prob.problem_type;
+            f, newu0, tspan, newp, prob.problem_type, Val(true);
             (values(prob.kwargs)::NamedTuple)..., (values(_kwargs)::NamedTuple)...
         )
     else
-        ODEProblem{iip}(f, newu0, tspan, newp, prob.problem_type; kwargs...)
+        ODEProblem{iip}(f, newu0, tspan, newp, prob.problem_type, Val(true); kwargs...)
     end
 
     u0, p = maybe_eager_initialize_problem(prob, initialization_data, lazy_initialization)
