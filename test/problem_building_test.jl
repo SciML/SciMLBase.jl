@@ -186,6 +186,169 @@ end
         newfn = ConstructionBase.constructorof(ODEFunction{true, SciMLBase.FullSpecialize})(args...)
         @test typeof(newfn) == typeof(fn)
     end
+
+    @testset "rebuilding a two-function type" begin
+        rest!(du, u, p, t) = (du .= 0.0; nothing)
+        dyn!(dv, v, u, p, t) = (dv .= -u; nothing)
+        dynrest!(du, v, u, p, t) = (du .= v; nothing)
+        ddedyn!(dv, v, u, h, p, t) = (dv .= -u; nothing)
+        dderest!(du, v, u, h, p, t) = (du .= v; nothing)
+        jp = zeros(3, 3)
+        fns = [
+            SplitFunction(lorenz!, rest!; jac_prototype = jp),
+            DynamicalODEFunction(dyn!, dynrest!; jac_prototype = jp),
+            DynamicalDDEFunction(ddedyn!, dderest!; jac_prototype = jp),
+            SplitSDEFunction(lorenz!, rest!, noise!; jac_prototype = jp),
+            DynamicalSDEFunction(dyn!, dynrest!, noise!; jac_prototype = jp),
+        ]
+        @testset "$(SciMLBase.parameterless_type(typeof(fn)))" for fn in fns
+            newfn = @set fn.jac_prototype = zeros(Float32, 3, 3)
+            @test SciMLBase.parameterless_type(typeof(newfn)) ==
+                SciMLBase.parameterless_type(typeof(fn))
+            @test SciMLBase.specialization(newfn) === SciMLBase.specialization(fn)
+            @test newfn.jac_prototype isa Matrix{Float32}
+            @test all(
+                getfield(newfn, name) === getfield(fn, name)
+                    for name in fieldnames(typeof(fn)) if name !== :jac_prototype
+            )
+        end
+    end
+
+    @testset "rebuilding keeps the mode of dual-form callbacks" begin
+        a(v, u, p, t) = -u
+        a(dv, v, u, p, t) = (dv .= 10; nothing)
+        b(v, u, p, t) = v
+        b(du, v, u, p, t) = (du .= 10; nothing)
+        fn = DynamicalODEFunction{false, SciMLBase.FullSpecialize}(a, b)
+        newfn = ConstructionBase.setproperties(fn, (; jac_prototype = zeros(2, 2)))
+        @test !isinplace(newfn)
+        u = SciMLBase.RecursiveArrayTools.ArrayPartition([1.0], [2.0])
+        @test newfn(u, nothing, 0.0) == SciMLBase.RecursiveArrayTools.ArrayPartition([-2.0], [1.0])
+    end
+
+    @testset "rebuilding a SplitFunction wraps a raw operator" begin
+        A = SciMLBase.SciMLOperators.MatrixOperator([3.0 0.0; 0.0 4.0])
+        sf = SplitFunction((u, p, t) -> u, (u, p, t) -> 2u)
+        newfn = ConstructionBase.setproperties(sf, (; f1 = A))
+        @test newfn.f1 isa ODEFunction{false}
+        @test newfn([1.0, 3.0], nothing, 0.0) == [5.0, 18.0]
+        @test !SciMLBase.has_jac(newfn)
+    end
+
+    @testset "rebuilding a SplitFunction with new components" begin
+        a(du, u, p, t) = (du .= 0.5 .* u; nothing)
+        a(u, p, t) = 45 .* u
+        sf = SplitFunction((u, p, t) -> u, (u, p, t) -> u)
+        newfn = ConstructionBase.setproperties(
+            sf, (; f1 = ODEFunction{true}(a), f2 = ODEFunction{true}(a))
+        )
+        prob = ODEProblem(newfn, [1.0, 3.0], (0.0, 1.0))
+        @test isinplace(prob)
+        du = zeros(2)
+        prob.f(du, [1.0, 3.0], nothing, 0.0)
+        @test du == [1.0, 3.0]
+
+        ia(du, u, p, t) = (du .= u; nothing)
+        @test_throws SciMLBase.NonconformingFunctionsError ConstructionBase.setproperties(
+            SplitFunction(ia, ia), (; f1 = (u, p, t) -> u)
+        )
+    end
+
+    @testset "rebuilding keeps a raw absent second component" begin
+        accel(v, u, p, t) = -2 .* u
+        fn = DynamicalODEFunction{false, SciMLBase.FullSpecialize}(accel, nothing)
+        newfn = ConstructionBase.setproperties(fn, (; jac_prototype = zeros(2, 2)))
+        @test !isinplace(newfn)
+        @test newfn.f2 === nothing
+        prob = SecondOrderODEProblem(newfn, [1.0], [3.0], (0.0, 1.0))
+        @test prob.f(prob.u0, nothing, 0.0) ==
+            SciMLBase.RecursiveArrayTools.ArrayPartition([-6.0], [1.0])
+    end
+
+    @testset "rebuilding a NoSpecialize function keeps its fields erased" begin
+        nospec = SciMLBase.NoSpecialize
+        fns = [
+            DynamicalODEFunction{false, nospec}((v, u, p, t) -> -u, (v, u, p, t) -> v),
+            DynamicalODEFunction{false, nospec}((v, u, p, t) -> -3u, (v, u, p, t) -> 3v),
+            SplitFunction{false, nospec}(
+                ODEFunction{false}((u, p, t) -> u), ODEFunction{false}((u, p, t) -> u)
+            ),
+            SplitFunction{false, nospec}(
+                ODEFunction{false}((u, p, t) -> 3u), ODEFunction{false}((u, p, t) -> u)
+            ),
+        ]
+        newfns = [(@set fn.jac_prototype = zeros(2, 2)) for fn in fns]
+        @test typeof.(newfns) == typeof.(fns)
+        @test typeof(newfns[1]) == typeof(newfns[2])
+        @test typeof(newfns[3]) == typeof(newfns[4])
+        u = SciMLBase.RecursiveArrayTools.ArrayPartition([1.0], [2.0])
+        @test newfns[2](u, nothing, 0.0) ==
+            SciMLBase.RecursiveArrayTools.ArrayPartition([-6.0], [3.0])
+        @test newfns[4]([1.0, 2.0], nothing, 0.0) == [4.0, 8.0]
+    end
+
+    @testset "rebuilding a DynamicalDDEFunction rejects a bare operator" begin
+        A = SciMLBase.SciMLOperators.MatrixOperator([2.0 0.0; 0.0 2.0])
+        foop = DynamicalDDEFunction((v, u, h, p, t) -> -u, (v, u, h, p, t) -> v)
+        fiip = DynamicalDDEFunction(
+            (dv, v, u, h, p, t) -> (dv .= -u; nothing), (du, v, u, h, p, t) -> (du .= v; nothing)
+        )
+        for fn in (foop, fiip), patch in ((; f1 = A), (; f2 = A))
+            @test_throws ArgumentError ConstructionBase.setproperties(fn, patch)
+        end
+        newfn = ConstructionBase.setproperties(foop, (; f1 = (v, u, h, p, t) -> A * u))
+        v = [1.0, 2.0]
+        u = SciMLBase.RecursiveArrayTools.ArrayPartition(v, [3.0, 4.0])
+        @test newfn(u, nothing, nothing, 0.0) ==
+            SciMLBase.RecursiveArrayTools.ArrayPartition([6.0, 8.0], [1.0, 2.0])
+        @test v == [1.0, 2.0]
+    end
+
+    @testset "rebuilding wraps an operator with the new mode" begin
+        A = SciMLBase.SciMLOperators.MatrixOperator([-1.0 0.0; 0.0 -2.0])
+        f2!(du, u, p, t) = (du .= 0.1 .* u; nothing)
+        g!(du, u, p, t) = (du .= 0.2 .* u; nothing)
+        sde = SplitSDEFunction((u, p, t) -> -u, (u, p, t) -> 0.1 .* u, (u, p, t) -> 0.2 .* u)
+        newsde = ConstructionBase.setproperties(sde, (; f1 = A, f2 = f2!, g = g!))
+        @test isinplace(newsde) && isinplace(newsde.f1)
+        du = zeros(2)
+        SplitSDEProblem(newsde, [1.0, 1.0], (0.0, 1.0)).f(du, [1.0, 1.0], nothing, 0.0)
+        @test du ≈ [-0.9, -1.9]
+        split = SplitFunction((u, p, t) -> -u, (u, p, t) -> 0.1 .* u)
+        newsplit = ConstructionBase.setproperties(split, (; f1 = A, f2 = f2!))
+        @test isinplace(newsplit) && isinplace(newsplit.f1)
+        ODEProblem(newsplit, [1.0, 1.0], (0.0, 1.0)).f(du, [1.0, 1.0], nothing, 0.0)
+        @test du ≈ [-0.9, -1.9]
+    end
+
+    @testset "DynamicalDDEFunction keyword-only constructor" begin
+        f1 = (v, u, h, p, t) -> -u
+        f2 = (v, u, h, p, t) -> v
+        fn = DynamicalDDEFunction{false}(;
+            f1, f2, mass_matrix = nothing, analytic = nothing, tgrad = nothing,
+            jac = nothing, jvp = nothing, vjp = nothing, jac_prototype = nothing,
+            sparsity = nothing, Wfact = nothing, Wfact_t = nothing, paramjac = nothing,
+            observed = nothing, colorvec = nothing, sys = nothing
+        )
+        @test fn isa DynamicalDDEFunction{false, SciMLBase.FullSpecialize}
+        u = SciMLBase.RecursiveArrayTools.ArrayPartition([1.0], [2.0])
+        @test fn(u, nothing, nothing, 0.0) == SciMLBase.RecursiveArrayTools.ArrayPartition([-2.0], [1.0])
+    end
+
+    @testset "DynamicalODEFunction keyword-only constructor" begin
+        f1 = (v, u, p, t) -> -u
+        f2 = (v, u, p, t) -> v
+        fn = DynamicalODEFunction{false}(;
+            f1, f2, mass_matrix = nothing, analytic = nothing, tgrad = nothing,
+            jac = nothing, jvp = nothing, vjp = nothing, jac_prototype = nothing,
+            sparsity = nothing, Wfact = nothing, Wfact_t = nothing, paramjac = nothing,
+            observed = nothing, colorvec = nothing, sys = nothing
+        )
+        @test fn isa DynamicalODEFunction{false, SciMLBase.FullSpecialize}
+        @test fn.sparsity === nothing
+        u = SciMLBase.RecursiveArrayTools.ArrayPartition([1.0], [2.0])
+        @test fn(u, nothing, 0.0) == SciMLBase.RecursiveArrayTools.ArrayPartition([-2.0], [1.0])
+    end
 end
 
 @testset "getproperties avoids broadcast on SciML functions" begin
