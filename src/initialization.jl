@@ -22,7 +22,7 @@ tolerances are required and the mapping hooks are applied directly.
 $(TYPEDFIELDS)
 """
 struct OverrideInitData{
-        IProb, UIProb, IProbMap, IProbPmap, M, OOP <: Union{Val{true}, Val{false}},
+        IProb, UIProb, IProbMap, IProbPmap, M, OOP <: Union{Val{true}, Val{false}}, IProbDu0Map,
     }
     """
     Nonlinear-style SciML problem solved, or directly evaluated for trivial
@@ -65,29 +65,36 @@ struct OverrideInitData{
     `Val(true)` for out-of-place updates.
     """
     is_update_oop::OOP
+    """
+    A function which takes the solution of `initializeprob` and returns the
+    `du0` vector of the original problem.
+    """
+    initializeprob_du0map::IProbDu0Map
 
     function OverrideInitData(
             initprob::I, update_initprob!::J, initprobmap::K,
-            initprobpmap::L, metadata::M, is_update_oop::O
-        ) where {I, J, K, L, M, O}
+            initprobpmap::L, metadata::M, is_update_oop::O, initprob_du0map::D = nothing
+        ) where {I, J, K, L, M, O, D}
         @assert initprob isa
             Union{
             SCCNonlinearProblem, ImmutableNonlinearProblem,
             NonlinearProblem, NonlinearLeastSquaresProblem,
             HomotopyProblem,
         }
-        return new{I, J, K, L, M, O}(
-            initprob, update_initprob!, initprobmap, initprobpmap, metadata, is_update_oop
+        return new{I, J, K, L, M, O, D}(
+            initprob, update_initprob!, initprobmap, initprobpmap, metadata, is_update_oop,
+            initprob_du0map
         )
     end
 end
 
 function OverrideInitData(
         initprob, update_initprob!, initprobmap, initprobpmap;
-        metadata = nothing, is_update_oop = Val(false)
+        metadata = nothing, is_update_oop = Val(false), initializeprob_du0map = nothing
     )
     return OverrideInitData(
-        initprob, update_initprob!, initprobmap, initprobpmap, metadata, is_update_oop
+        initprob, update_initprob!, initprobmap, initprobpmap, metadata, is_update_oop,
+        initializeprob_du0map
     )
 end
 
@@ -306,6 +313,8 @@ Keyword arguments:
     provided to the `OverrideInit` constructor takes priority over this keyword argument.
     If the former is `nothing`, this keyword argument will be used. If it is also not provided,
     an error will be thrown.
+  - `return_du0`: Whether to use `initializeprob_du0map` (if present) and return
+    `du0, u0, p, success`.
 
 All additional keyword arguments are forwarded to `solve`.
 
@@ -314,7 +323,8 @@ not required. `solve` is also not called.
 """
 function get_initial_values(
         prob, valp, f, alg::OverrideInit,
-        iip::Union{Val{true}, Val{false}}; nlsolve_alg = nothing, abstol = nothing, reltol = nothing, kwargs...
+        iip::Union{Val{true}, Val{false}}; nlsolve_alg = nothing, abstol = nothing,
+        reltol = nothing, return_du0 = false, kwargs...
     )
     u0 = state_values(valp)
     p = parameter_values(valp)
@@ -377,6 +387,12 @@ function get_initial_values(
     # See https://github.com/SciML/ModelingToolkit.jl/pull/3585#issuecomment-2883919162
     u03 = isnothing(initdata.initializeprobmap) ? u0 : u02
     p3 = isnothing(initdata.initializeprobpmap) ? p : p2
+
+    if return_du0
+        du0 = isnothing(initdata.initializeprob_du0map) ? nothing :
+            initdata.initializeprob_du0map(nlsol)
+        return du0, u03, p3, success
+    end
 
     return u03, p3, success
 end
