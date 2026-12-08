@@ -457,3 +457,50 @@ end
     @test ss isa SciMLBase.SavedSubsystem
     @test SciMLBase.get_saved_state_idxs(ss) == [1]
 end
+
+@testset "Buffered symbolic interpolation" begin
+    f = ODEFunction((u, p, t) -> nothing; sys = SymbolCache([:x, :y], nothing, :t))
+    t = [0.0, 0.5, 0.5, 1.0]
+    u = [[1.0, 10.0], [2.0, 8.0], [5.0, 3.0], [6.0, 1.0]]
+    prob = ODEProblem(f, first(u), (0.0, 1.0))
+    sol = SciMLBase.build_solution(prob, :NoAlgorithm, t, u)
+    out = zeros(2)
+    @test sol(out, 0.25; idxs = Colon()) === out
+    @test out == [1.5, 9.0]
+
+    ts = [0.75, 0.5, 0.25, 0.5]
+    vals = fill(NaN, length(ts))
+    for (continuity, jump) in ((:left, 2.0), (:right, 5.0))
+        @test sol(vals, ts; idxs = :x, continuity) === vals
+        @test vals == sol(ts; idxs = :x, continuity).u == [5.5, jump, 1.5, jump]
+    end
+
+    initial_jump = SciMLBase.build_solution(prob, :NoAlgorithm, [0.0, 0.0, 1.0], u[[1, 3, 4]])
+    for continuity in (:left, :right)
+        buf = [NaN]
+        @test initial_jump(buf, [0.0]; idxs = :x, continuity) === buf
+        @test buf == initial_jump([0.0]; idxs = :x, continuity).u
+    end
+
+    for buffers in ([zeros(2) for _ in ts], Any[zeros(2) for _ in ts])
+        first_buffer = first(buffers)
+        @test sol(buffers, ts; idxs = [:y, :x], continuity = :right) === buffers
+        @test first(buffers) === first_buffer
+        @test buffers == [[2.0, 5.5], [3.0, 5.0], [9.0, 1.5], [3.0, 5.0]]
+    end
+
+    scalar_f = ODEFunction((u, p, t) -> nothing; sys = SymbolCache([:x], nothing, :t))
+    scalar_prob = ODEProblem(scalar_f, 0.0f0, (0.0, 1.0))
+    scalar_sol = SciMLBase.build_solution(scalar_prob, :NoAlgorithm, [0.0, 1.0], [0.0f0, 1.0f0])
+    scalar_out = Real[NaN]
+    for (time, expected) in ((1.0, 1.0f0), (0.1, 0.1))
+        @test scalar_sol(scalar_out, time; idxs = :x) === scalar_out
+        @test only(scalar_out) === scalar_sol(time; idxs = :x) === expected
+    end
+
+    matrix_u = [[1.0 3.0; 5.0 7.0], [2.0 4.0; 7.0 8.0]]
+    matrix_prob = ODEProblem(f, first(matrix_u), (0.0, 1.0))
+    matrix_sol = SciMLBase.build_solution(matrix_prob, :NoAlgorithm, [0.0, 1.0], matrix_u)
+    @test matrix_sol(scalar_out, 0.5; idxs = :y) === scalar_out
+    @test only(scalar_out) === matrix_sol(0.5; idxs = :y) === 6.0
+end
