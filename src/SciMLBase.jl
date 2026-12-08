@@ -1706,6 +1706,8 @@ when every stored field can share the same policy.
 """
 abstract type AbstractAliasSpecifier end
 
+_alias_flags(flags...) = map(flag -> convert(Union{Bool, Nothing}, flag), flags)
+
 """
     ChainRulesOriginator()
 

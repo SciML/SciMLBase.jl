@@ -155,10 +155,18 @@ fields.
 * `alias::Union{Bool, Nothing}`: set every field of the `IntegralAliasSpecifier`.
 """
 struct IntegralAliasSpecifier{P, F} <: AbstractAliasSpecifier
+    alias_p::Union{Bool, Nothing}
+    alias_f::Union{Bool, Nothing}
+
     function IntegralAliasSpecifier(alias_p = nothing, alias_f = nothing, alias = nothing)
-        alias === true && return new{true, true}()
-        alias === false && return new{false, false}()
-        return new{alias_p, alias_f}()
+        return if alias == true
+            new{true, true}(true, true)
+        elseif alias == false
+            new{false, false}(false, false)
+        elseif isnothing(alias)
+            flags = _alias_flags(alias_p, alias_f)
+            new{flags...}(flags...)
+        end
     end
 end
 

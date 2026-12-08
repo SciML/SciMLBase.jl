@@ -246,7 +246,38 @@ end
 
         noalias_spec = alias_specifier_with_policy(T, false)
         @test all(getfield(noalias_spec, name) === false for name in fieldnames(T))
+
+        @test !isempty(fieldnames(T))
+        @test fieldnames(T) == propertynames(default_spec)
+        @test all(hasfield(T, name) for name in propertynames(default_spec))
     end
+end
+
+alias_u0_branch(spec) = spec.alias_u0 === true ? Val(true) : Val(false)
+constant_alias_u0() = alias_u0_branch(SciMLBase.ODEAliasSpecifier(alias_u0 = true))
+
+@testset "Alias specifier flag values" begin
+    @testset "$(nameof(T))" for T in ALIAS_SPECIFIER_TYPES
+        for name in fieldnames(T)
+            build(value) = if T === SciMLBase.IntegralAliasSpecifier
+                name === :alias_p ? T(value, nothing) : T(nothing, value)
+            else
+                T(; name => value)
+            end
+            spec = build(1)
+            @test spec === build(true)
+            @test getproperty(spec, name) === true
+            @test getfield(spec, name) === true
+            @test_throws InexactError build(2)
+        end
+    end
+
+    spec = SciMLBase.ODEAliasSpecifier(alias = 1, alias_u0 = false)
+    @test spec === SciMLBase.ODEAliasSpecifier(alias = true)
+    @test SciMLBase.ODEAliasSpecifier(alias = 0) ===
+        SciMLBase.ODEAliasSpecifier(alias = false)
+    @test @inferred(alias_u0_branch(spec)) === Val(true)
+    @test @inferred(constant_alias_u0()) === Val(true)
 end
 
 @testset "DAEProblem{iip, specialize} two-parameter constructor" begin

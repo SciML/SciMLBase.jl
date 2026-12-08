@@ -125,16 +125,33 @@ of `nothing` delegates to the solver default. Set `alias = true` or
 * `alias::Union{Bool, Nothing}`: set every field of the `RODEAliasSpecifier`.
 """
 struct RODEAliasSpecifier{P, F, U0, DU0, TS, N, J} <: AbstractAliasSpecifier
+    alias_p::Union{Bool, Nothing}
+    alias_f::Union{Bool, Nothing}
+    alias_u0::Union{Bool, Nothing}
+    alias_du0::Union{Bool, Nothing}
+    alias_tstops::Union{Bool, Nothing}
+    alias_noise::Union{Bool, Nothing}
+    alias_jumps::Union{Bool, Nothing}
+
     function RODEAliasSpecifier(;
             alias_p = nothing, alias_f = nothing, alias_u0 = nothing,
             alias_du0 = nothing, alias_tstops = nothing, alias_noise = nothing,
             alias_jumps = nothing, alias = nothing
         )
-        alias === true && return new{true, true, true, true, true, true, true}()
-        alias === false && return new{false, false, false, false, false, false, false}()
-        return new{
-            alias_p, alias_f, alias_u0, alias_du0, alias_tstops, alias_noise, alias_jumps,
-        }()
+        return if alias == true
+            new{true, true, true, true, true, true, true}(
+                true, true, true, true, true, true, true
+            )
+        elseif alias == false
+            new{false, false, false, false, false, false, false}(
+                false, false, false, false, false, false, false
+            )
+        elseif isnothing(alias)
+            flags = _alias_flags(
+                alias_p, alias_f, alias_u0, alias_du0, alias_tstops, alias_noise, alias_jumps
+            )
+            new{flags...}(flags...)
+        end
     end
 end
 

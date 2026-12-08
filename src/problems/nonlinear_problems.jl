@@ -692,12 +692,21 @@ function wrapper. A value of `nothing` delegates to the solver default. Set
 * `alias::Union{Bool, Nothing}`: set every field of the `NonlinearAliasSpecifier`.
 """
 struct NonlinearAliasSpecifier{P, F, U0} <: AbstractAliasSpecifier
+    alias_p::Union{Bool, Nothing}
+    alias_f::Union{Bool, Nothing}
+    alias_u0::Union{Bool, Nothing}
+
     function NonlinearAliasSpecifier(;
             alias_p = nothing, alias_f = nothing, alias_u0 = nothing, alias = nothing
         )
-        isnothing(alias) && return new{alias_p, alias_f, alias_u0}()
-        alias && return new{true, true, true}()
-        return new{false, false, false}()
+        return if isnothing(alias)
+            flags = _alias_flags(alias_p, alias_f, alias_u0)
+            new{flags...}(flags...)
+        elseif alias
+            new{true, true, true}(true, true, true)
+        elseif !alias
+            new{false, false, false}(false, false, false)
+        end
     end
 end
 

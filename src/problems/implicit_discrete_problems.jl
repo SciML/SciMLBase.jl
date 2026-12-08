@@ -162,13 +162,22 @@ and `alias_f` controls the implicit discrete function object. A value of
 * `alias::Union{Bool, Nothing}`: set every stored field of the `ImplicitDiscreteAliasSpecifier`.
 """
 struct ImplicitDiscreteAliasSpecifier{P, F, U0} <: AbstractAliasSpecifier
+    alias_p::Union{Bool, Nothing}
+    alias_f::Union{Bool, Nothing}
+    alias_u0::Union{Bool, Nothing}
+
     function ImplicitDiscreteAliasSpecifier(;
             alias_p = nothing, alias_f = nothing, alias_u0 = nothing,
             alias_du0 = nothing, alias = nothing
         )
-        alias === true && return new{true, true, true}()
-        alias === false && return new{false, false, false}()
-        return new{alias_p, alias_f, alias_u0}()
+        return if alias == true
+            new{true, true, true}(true, true, true)
+        elseif alias == false
+            new{false, false, false}(false, false, false)
+        elseif isnothing(alias)
+            flags = _alias_flags(alias_p, alias_f, alias_u0)
+            new{flags...}(flags...)
+        end
     end
 end
 

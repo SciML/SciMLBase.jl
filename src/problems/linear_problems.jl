@@ -236,10 +236,18 @@ by reference. A value of `nothing` delegates to the solver default. Set
 * `alias::Union{Bool, Nothing}`: set every field of the `LinearAliasSpecifier`.
 """
 struct LinearAliasSpecifier{A, B} <: AbstractAliasSpecifier
+    alias_A::Union{Bool, Nothing}
+    alias_b::Union{Bool, Nothing}
+
     function LinearAliasSpecifier(; alias_A = nothing, alias_b = nothing, alias = nothing)
-        alias === true && return new{true, true}()
-        alias === false && return new{false, false}()
-        return new{alias_A, alias_b}()
+        return if alias == true
+            new{true, true}(true, true)
+        elseif alias == false
+            new{false, false}(false, false)
+        elseif isnothing(alias)
+            flags = _alias_flags(alias_A, alias_b)
+            new{flags...}(flags...)
+        end
     end
 end
 

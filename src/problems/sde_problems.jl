@@ -318,13 +318,24 @@ separate `du0` alias field.
 * `alias::Union{Bool, Nothing}`: set every stored field of the `SDEAliasSpecifier`.
 """
 struct SDEAliasSpecifier{P, F, U0, TS, J} <: AbstractAliasSpecifier
+    alias_p::Union{Bool, Nothing}
+    alias_f::Union{Bool, Nothing}
+    alias_u0::Union{Bool, Nothing}
+    alias_tstops::Union{Bool, Nothing}
+    alias_jumps::Union{Bool, Nothing}
+
     function SDEAliasSpecifier(;
             alias_p = nothing, alias_f = nothing, alias_u0 = nothing,
             alias_du0 = nothing, alias_tstops = nothing, alias_jumps = nothing, alias = nothing
         )
-        alias === true && return new{true, true, true, true, true}()
-        alias === false && return new{false, false, false, false, false}()
-        return new{alias_p, alias_f, alias_u0, alias_tstops, alias_jumps}()
+        return if alias == true
+            new{true, true, true, true, true}(true, true, true, true, true)
+        elseif alias == false
+            new{false, false, false, false, false}(false, false, false, false, false)
+        elseif isnothing(alias)
+            flags = _alias_flags(alias_p, alias_f, alias_u0, alias_tstops, alias_jumps)
+            new{flags...}(flags...)
+        end
     end
 end
 
