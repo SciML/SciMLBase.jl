@@ -439,6 +439,42 @@ SymbolicIndexingInterface.observed(::SCCObservedSystem, ::Expr) = (u, p) -> 3p[1
     @test getsym(observed_prob, :(3p))(observed_prob) == 6.0
 end
 
+struct SCCAliasedLinearSys{C}
+    cache::C
+end
+SymbolicIndexingInterface.symbolic_container(sys::SCCAliasedLinearSys) = sys.cache
+function SciMLBase.get_new_A_b(::SCCAliasedLinearSys, f, p, A, b; kwargs...)
+    A .= p[1]
+    return A, b
+end
+
+@testset "SCCNonlinearProblem remake with guess-less blocks in a Tuple" begin
+    p = [1.0]
+    f = SciMLBase.SymbolicLinearInterface(;
+        update_Ab = nothing, sys = SCCAliasedLinearSys(SymbolCache([:x], [:k])),
+        observed = nothing, metadata = nothing
+    )
+    blocks = (LinearProblem([1.0;;], [4.0], p; f), LinearProblem([1.0;;], [8.0], p; f))
+    funs = (Returns(nothing), Returns(nothing))
+    prob = SCCNonlinearProblem(blocks, funs, p, true)
+    solve_blocks(prob) = mapreduce(block -> block.A \ block.b, vcat, prob.probs)
+
+    remade = remake(prob; p = [2.0])
+    @test solve_blocks(remade) == [2.0, 4.0]
+    @test all(block -> block.p === remade.p, remade.probs)
+    @test solve_blocks(prob) == [4.0, 8.0]
+
+    unaliased = SCCNonlinearProblem(blocks, funs, p, false)
+    @test remake(unaliased; u0 = [3.0, 3.0]).probs === blocks
+
+    nl = NonlinearProblem((u, p) -> u .- p, [1.0], p)
+    mixed = SCCNonlinearProblem((nl, blocks[2]), funs, p, true)
+    remade = remake(mixed; u0 = [7.0], p = [2.0])
+    @test remade.probs[1].u0 == [7.0]
+    @test remade.probs[2].A \ remade.probs[2].b == [4.0]
+    @test all(block -> block.p === remade.p, remade.probs)
+end
+
 @testset "SCCNonlinearProblem remake preserves Vector container eltype" begin
     f(u, p) = [u[1]^2 - p[1]]
     p = [2.0]
