@@ -323,12 +323,16 @@ end
 # (which may be a Tangent for immutable structs or an FData/MutableTangent
 # for other layouts). We can't use Mooncake.increment!! because of type
 # mismatches between Tangent and FData. Instead, walk the NamedTuple
-# structure and accumulate Vector-typed leaves in place.
-function _accumulate_p_fdata!(dest, src)
+# structure and accumulate Vector-typed leaves in place. Leaves that share a
+# vector or a memory share its tangent, so each pair from `_buffers` is added once.
+function _accumulate_p_fdata!(dest, src, seen = IdDict{Any, Nothing}())
     (dest isa NoFData || dest isa NoTangent || src isa NoFData || src isa NoTangent) &&
         return nothing
     if dest isa Vector{<:Real} && src isa Vector{<:Real}
-        @. dest += src
+        dest_buf, src_buf = _buffers(dest, src)
+        haskey(seen, (dest_buf, src_buf)) && return nothing
+        seen[(dest_buf, src_buf)] = nothing
+        dest_buf .+= src_buf
         return nothing
     end
     # Tangent / MutableTangent use .fields; FData uses .data.
@@ -348,9 +352,40 @@ function _accumulate_p_fdata!(dest, src)
     end
     for name in propertynames(dest_fields)
         hasproperty(src_fields, name) || continue
-        _accumulate_p_fdata!(getfield(dest_fields, name), getfield(src_fields, name))
+        _accumulate_p_fdata!(getfield(dest_fields, name), getfield(src_fields, name), seen)
     end
     return nothing
+end
+
+# The buffers to add for two vector tangents. From Julia 1.11 on, distinct vectors can
+# share one memory (`v` and `reshape(v, 1)` from Julia 1.12 on), and Mooncake gives their
+# tangents one memory too, with the primal's length and offsets, so the whole memories are
+# added once. Tangents with another layout fall back to the vectors.
+@static if VERSION >= v"1.11"
+    function _buffers(dest::Vector, src::Vector)
+        dest_mem, src_mem = dest.ref.mem, src.ref.mem
+        same_layout = length(dest_mem) == length(src_mem) &&
+            pointer(dest) - pointer(dest_mem) == pointer(src) - pointer(src_mem)
+        return same_layout ? (dest_mem, src_mem) : (dest, src)
+    end
+else
+    _buffers(dest::Vector, src::Vector) = (dest, src)
+end
+
+# The tangent of `prob.p` inside `sol_fdata`, the destination of the parameter
+# gradient. A mutable problem (an `ODEProblem`) carries its whole tangent as a
+# `MutableTangent` with `.fields`; an immutable one (a `DAEProblem`, an
+# `SDEProblem`, ...) carries only the fdata of its fields as an `FData` with
+# `.data`. Either way the `p` entry is what `_accumulate_p_fdata!` walks.
+function _prob_p_fdata(prob_fd)
+    fields = if prob_fd isa Mooncake.MutableTangent
+        prob_fd.fields
+    elseif prob_fd isa Mooncake.FData
+        prob_fd.data
+    else
+        return nothing
+    end
+    return hasfield(typeof(fields), :p) ? fields.p : nothing
 end
 
 function _observable_pullback_at!(sol_fdata, VA, s, dy, jp)
@@ -366,10 +401,8 @@ function _observable_pullback_at!(sol_fdata, VA, s, dy, jp)
     @. u_dest += u_fd
 
     # Propagate p-grad into sol_fdata.prob.p (if accessible).
-    prob_fd = sol_fdata.data.prob
-    if prob_fd isa Mooncake.MutableTangent && hasfield(typeof(prob_fd.fields), :p)
-        _accumulate_p_fdata!(prob_fd.fields.p, p_fd)
-    end
+    p_dest = _prob_p_fdata(sol_fdata.data.prob)
+    p_dest === nothing || _accumulate_p_fdata!(p_dest, p_fd)
     return nothing
 end
 
@@ -638,10 +671,8 @@ function _observable_pullback_no_t!(sol_fdata, NS, s, dy)
     end
 
     # Propagate p-grad into sol_fdata.prob.p (if accessible).
-    prob_fd = sol_fdata.data.prob
-    if prob_fd isa Mooncake.MutableTangent && hasfield(typeof(prob_fd.fields), :p)
-        _accumulate_p_fdata!(prob_fd.fields.p, p_fd)
-    end
+    p_dest = _prob_p_fdata(sol_fdata.data.prob)
+    p_dest === nothing || _accumulate_p_fdata!(p_dest, p_fd)
     return nothing
 end
 
