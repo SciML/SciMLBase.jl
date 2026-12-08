@@ -362,7 +362,7 @@ end
 
 function periodic_tick_time(::Type{T}, s::_RationalSchedule, k) where {T}
     iszero(k) && return convert(T, s.first)
-    if T <: _IEEEFloat && s.den isa T && !iszero(s.den) && k isa Int
+    if T <: _IEEEFloat && s.den isa T && !iszero(s.den) && k isa Union{Int32, Int64}
         n = Int128(k) * s.b + s.a
         limit = _float_integer_limit(T)
         -limit <= n <= limit && return T(Int64(n)) / s.den
