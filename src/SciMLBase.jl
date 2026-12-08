@@ -2319,7 +2319,8 @@ export cache_operator, concretize, has_adjoint, has_concretization, has_exp, has
     allowsconstraints, requiresconstraints, requiresgradient, allowsfg,
     requireshessian, allowsfgh, requiresconsjac, allowsconsjvp, allowsconsvjp,
     requiresconsjvp, requiresconsvjp, requiresconshess, requireslagh, allowscallback,
-    allows_non_wiener_noise, requires_additive_noise, AbstractAlgSpec, ODEAlgSpec,
+    allows_non_wiener_noise, requires_additive_noise, AbstractAlgSpec, ODEAlgSpec, SDEAlgSpec, NonlinearAlgSpec,
+    OptimizationAlgSpec, LinearAlgSpec,
     alg_spec
 
 # Initialization algorithms and interface

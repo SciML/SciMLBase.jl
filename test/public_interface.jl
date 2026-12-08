@@ -1044,3 +1044,53 @@ SciMLBase.alg_spec(::Type{<:AlgSpecParamAlg}) = (
 
     @test length(methods(SciMLBase.alg_spec)) >= 5
 end
+
+struct AlgSpecDummySDE <: SciMLBase.AbstractSDEAlgorithm end
+struct AlgSpecDummyNonlinear <: SciMLBase.AbstractNonlinearAlgorithm end
+struct AlgSpecDummyOptimization <: SciMLBase.AbstractOptimizationAlgorithm end
+struct AlgSpecDummyLinear <: SciMLBase.AbstractLinearAlgorithm end
+
+SciMLBase.alg_spec(::Type{<:AlgSpecDummySDE}) = SciMLBase.SDEAlgSpec(
+    id = :dummy_sde, families = (:srk,), coverage = :core, dense = false,
+)
+SciMLBase.alg_spec(::Type{<:AlgSpecDummyNonlinear}) = SciMLBase.NonlinearAlgSpec(
+    id = :dummy_nl, families = (:newton,), coverage = :core, nlls = true, sparse_jac = true,
+)
+SciMLBase.alg_spec(::Type{<:AlgSpecDummyOptimization}) = SciMLBase.OptimizationAlgSpec(
+    id = :dummy_opt, families = (:quasi_newton,), coverage = :core, global_opt = true,
+)
+SciMLBase.alg_spec(::Type{<:AlgSpecDummyLinear}) = SciMLBase.LinearAlgSpec(
+    id = :dummy_lin, families = (:krylov,), coverage = :core, iterative = true, gpu = true,
+)
+
+@testset "Domain-specific AlgSpec structs" begin
+    for name in (
+            :SDEAlgSpec, :NonlinearAlgSpec, :OptimizationAlgSpec, :LinearAlgSpec,
+        )
+        @test Base.ispublic(SciMLBase, name)
+        @test Base.Docs.hasdoc(SciMLBase, name)
+        @test getfield(SciMLBase, name) <: SciMLBase.AbstractAlgSpec
+    end
+
+    sde = SciMLBase.alg_spec(AlgSpecDummySDE)
+    @test sde isa SciMLBase.SDEAlgSpec
+    @test sde.dense === false && sde.domains == (:nonstiff,)
+    @test SciMLBase.alg_spec(AlgSpecDummySDE()) == sde
+
+    nl = SciMLBase.alg_spec(AlgSpecDummyNonlinear)
+    @test nl isa SciMLBase.NonlinearAlgSpec
+    @test nl.nlls && nl.sparse_jac && !nl.static && nl.domains == (:nonlinear,)
+
+    opt = SciMLBase.alg_spec(AlgSpecDummyOptimization)
+    @test opt isa SciMLBase.OptimizationAlgSpec
+    @test opt.global_opt && !opt.derivative_free && opt.domains == (:optimization,)
+
+    lin = SciMLBase.alg_spec(AlgSpecDummyLinear)
+    @test lin isa SciMLBase.LinearAlgSpec
+    @test lin.iterative && lin.gpu && !lin.spd_only && lin.domains == (:linear,)
+
+    @test_throws ArgumentError SciMLBase.SDEAlgSpec(id = :bad, coverage = :nope)
+    @test_throws ArgumentError SciMLBase.NonlinearAlgSpec(id = :bad, coverage = :nope)
+    @test_throws ArgumentError SciMLBase.OptimizationAlgSpec(id = :bad, coverage = :nope)
+    @test_throws ArgumentError SciMLBase.LinearAlgSpec(id = :bad, coverage = :nope)
+end

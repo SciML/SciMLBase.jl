@@ -96,6 +96,10 @@ SciMLBase.supports_solve_rng
 SciMLBase.alg_order
 SciMLBase.AbstractAlgSpec
 SciMLBase.ODEAlgSpec
+SciMLBase.SDEAlgSpec
+SciMLBase.NonlinearAlgSpec
+SciMLBase.OptimizationAlgSpec
+SciMLBase.LinearAlgSpec
 SciMLBase.alg_spec
 SciMLBase.allowsbounds
 SciMLBase.requiresbounds
