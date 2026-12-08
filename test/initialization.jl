@@ -1,4 +1,5 @@
-using StochasticDiffEq, OrdinaryDiffEq, NonlinearSolve, SymbolicIndexingInterface, Test
+using StochasticDiffEq, OrdinaryDiffEq, NonlinearSolve, SymbolicIndexingInterface,
+    LinearAlgebra, Test
 
 @testset "CheckInit" begin
     @testset "ODEProblem" begin
@@ -16,16 +17,34 @@ using StochasticDiffEq, OrdinaryDiffEq, NonlinearSolve, SymbolicIndexingInterfac
         @testset "Inplace = $(SciMLBase.isinplace(f))" for f in [oopfn, iipfn]
             prob = ODEProblem(f, [1.0, 1.0], (0.0, 1.0))
             integ = init(prob)
-            u0, _, success = SciMLBase.get_initial_values(
+            u0, _,
+                success = SciMLBase.get_initial_values(
                 prob, integ, f, SciMLBase.CheckInit(),
-                Val(SciMLBase.isinplace(f)); abstol = 1e-10)
+                Val(SciMLBase.isinplace(f)); abstol = 1.0e-10
+            )
             @test success
             @test u0 == prob.u0
 
             integ.u[2] = 2.0
             @test_throws SciMLBase.CheckInitFailureError SciMLBase.get_initial_values(
                 prob, integ, f, SciMLBase.CheckInit(),
-                Val(SciMLBase.isinplace(f)); abstol = 1e-10)
+                Val(SciMLBase.isinplace(f)); abstol = 1.0e-10
+            )
+        end
+
+        @testset "With I mass matrix" begin
+            function rhs(u, p, t)
+                return u
+            end
+            prob = ODEProblem(ODEFunction(rhs; mass_matrix = I), ones(2), (0.0, 1.0))
+            integ = init(prob)
+            u0, _,
+                success = SciMLBase.get_initial_values(
+                prob, integ, prob.f, SciMLBase.CheckInit(),
+                Val(false); abstol = 1.0e-10
+            )
+            @test success
+            @test u0 == prob.u0
         end
     end
 
@@ -44,22 +63,47 @@ using StochasticDiffEq, OrdinaryDiffEq, NonlinearSolve, SymbolicIndexingInterfac
         @testset "Inplace = $(SciMLBase.isinplace(f))" for f in [oopfn, iipfn]
             prob = DAEProblem(f, [1.0, 0.0], [1.0, 1.0], (0.0, 1.0), 1.0)
             integ = init(prob, DImplicitEuler())
-            u0, _, success = SciMLBase.get_initial_values(
+            u0, _,
+                success = SciMLBase.get_initial_values(
                 prob, integ, f, SciMLBase.CheckInit(),
-                Val(SciMLBase.isinplace(f)); abstol = 1e-10)
+                Val(SciMLBase.isinplace(f)); abstol = 1.0e-10
+            )
             @test success
             @test u0 == prob.u0
 
             integ.u[2] = 2.0
             @test_throws SciMLBase.CheckInitFailureError SciMLBase.get_initial_values(
                 prob, integ, f, SciMLBase.CheckInit(),
-                Val(SciMLBase.isinplace(f)); abstol = 1e-10)
+                Val(SciMLBase.isinplace(f)); abstol = 1.0e-10
+            )
 
             integ.u[2] = 1.0
             integ.du[1] = 2.0
             @test_throws SciMLBase.CheckInitFailureError SciMLBase.get_initial_values(
                 prob, integ, f, SciMLBase.CheckInit(),
-                Val(SciMLBase.isinplace(f)); abstol = 1e-10)
+                Val(SciMLBase.isinplace(f)); abstol = 1.0e-10
+            )
+        end
+
+        # Vector abstol must not MethodError on `normresid > abstol`
+        # (OrdinaryDiffEq.jl #1214 / DifferentialEquations path via CheckInit).
+        @testset "Vector abstol" begin
+            f = iipfn
+            prob = DAEProblem(f, [1.0, 0.0], [1.0, 1.0], (0.0, 1.0), 1.0)
+            integ = init(prob, DImplicitEuler(); abstol = [1.0e-6, 1.0e-6])
+            u0, _,
+                success = SciMLBase.get_initial_values(
+                prob, integ, f, SciMLBase.CheckInit(),
+                Val(true); abstol = [1.0e-6, 1.0e-6]
+            )
+            @test success
+            @test u0 == prob.u0
+
+            integ.u[2] = 2.0
+            @test_throws SciMLBase.CheckInitFailureError SciMLBase.get_initial_values(
+                prob, integ, f, SciMLBase.CheckInit(),
+                Val(true); abstol = [1.0e-6, 1.0e-6]
+            )
         end
     end
 
@@ -90,16 +134,19 @@ using StochasticDiffEq, OrdinaryDiffEq, NonlinearSolve, SymbolicIndexingInterfac
         @testset "Inplace = $(SciMLBase.isinplace(f))" for f in [oopfn, iipfn]
             prob = SDEProblem(f, [1.0, 1.0, -1.0], (0.0, 1.0))
             integ = init(prob, ImplicitEM())
-            u0, _, success = SciMLBase.get_initial_values(
+            u0, _,
+                success = SciMLBase.get_initial_values(
                 prob, integ, f, SciMLBase.CheckInit(),
-                Val(SciMLBase.isinplace(f)); abstol = 1e-10)
+                Val(SciMLBase.isinplace(f)); abstol = 1.0e-10
+            )
             @test success
             @test u0 == prob.u0
 
             integ.u[2] = 2.0
             @test_throws SciMLBase.CheckInitFailureError SciMLBase.get_initial_values(
                 prob, integ, f, SciMLBase.CheckInit(),
-                Val(SciMLBase.isinplace(f)); abstol = 1e-10)
+                Val(SciMLBase.isinplace(f)); abstol = 1.0e-10
+            )
         end
     end
 end
@@ -111,10 +158,13 @@ end
 
     @testset "No-op without `initialization_data`" begin
         prob = ODEProblem(rhs2, [1.0, 2.0], (0.0, 1.0), 1.0)
+        @test SciMLBase.initialization_status(prob) === nothing
         integ = init(prob)
         integ.u[2] = 3.0
-        u0, p, success = SciMLBase.get_initial_values(
-            prob, integ, prob.f, SciMLBase.OverrideInit(), Val(false))
+        u0, p,
+            success = SciMLBase.get_initial_values(
+            prob, integ, prob.f, SciMLBase.OverrideInit(), Val(false)
+        )
         @test u0 ≈ [1.0, 3.0]
         @test success
     end
@@ -135,23 +185,30 @@ end
         return nlsol.u[2]
     end
     initialization_data = SciMLBase.OverrideInitData(
-        initprob, update_initializeprob!, initprobmap, initprobpmap)
+        initprob, update_initializeprob!, initprobmap, initprobpmap
+    )
     fn = ODEFunction(rhs2; initialization_data)
     prob = ODEProblem(fn, [2.0, 0.0], (0.0, 1.0), 0.0)
+    @test SciMLBase.initialization_status(prob) == SciMLBase.FULLY_DETERMINED
     integ = init(prob; initializealg = NoInit())
 
-    @testset "Errors without `nlsolve_alg`" begin
-        @test_throws SciMLBase.OverrideInitMissingAlgorithm SciMLBase.get_initial_values(
-            prob, integ, fn, SciMLBase.OverrideInit(), Val(false))
+    @testset "Works without `nlsolve_alg`" begin
+        abstol = 1.0e-10
+        reltol = 1.0e-10
+        SciMLBase.get_initial_values(
+            prob, integ, fn, SciMLBase.OverrideInit(), Val(false); abstol, reltol
+        )
     end
 
-    abstol = 1e-10
-    reltol = 1e-10
+    abstol = 1.0e-10
+    reltol = 1.0e-10
     @testset "Solves" begin
         @testset "with explicit alg" begin
-            u0, p, success = SciMLBase.get_initial_values(
+            u0, p,
+                success = SciMLBase.get_initial_values(
                 prob, integ, fn, SciMLBase.OverrideInit(),
-                Val(false); nlsolve_alg = NewtonRaphson(), abstol, reltol)
+                Val(false); nlsolve_alg = NewtonRaphson(), abstol, reltol
+            )
 
             @test u0 ≈ [2.0, 2.0]
             @test p ≈ 1.0
@@ -160,16 +217,40 @@ end
             initprob.p[1] = 1.0
         end
         @testset "with alg in `OverrideInit`" begin
-            u0, p, success = SciMLBase.get_initial_values(
+            u0, p,
+                success = SciMLBase.get_initial_values(
                 prob, integ, fn,
                 SciMLBase.OverrideInit(; nlsolve = NewtonRaphson(), abstol, reltol),
-                Val(false))
+                Val(false)
+            )
 
             @test u0 ≈ [2.0, 2.0]
             @test p ≈ 1.0
             @test success
 
             initprob.p[1] = 1.0
+        end
+        @testset "with constructor tolerances in nonlinear least squares" begin
+            initfn = NonlinearFunction(; resid_prototype = ones(1)) do u, p
+                return [u[1] - 1.0]
+            end
+            nllsprob = NonlinearLeastSquaresProblem(initfn, [0.0])
+            nllsmap = nlsol -> [nlsol.u[1], nlsol.u[1]]
+            initdata = SciMLBase.OverrideInitData(nllsprob, nothing, nllsmap, nothing)
+            nllsfn = ODEFunction(rhs2; initialization_data = initdata)
+            nllsprob_outer = ODEProblem(nllsfn, [0.0, 0.0], (0.0, 1.0), 0.0)
+            nllsinteg = init(nllsprob_outer; initializealg = NoInit())
+
+            u0, p,
+                success = SciMLBase.get_initial_values(
+                nllsprob_outer, nllsinteg, nllsfn,
+                SciMLBase.OverrideInit(; nlsolve = LevenbergMarquardt(), abstol, reltol),
+                Val(false)
+            )
+
+            @test u0 ≈ [1.0, 1.0]
+            @test p ≈ 0.0
+            @test success
         end
         @testset "with trivial problem and no alg" begin
             iprob = NonlinearProblem((u, p) -> 0.0, nothing, 1.0)
@@ -179,20 +260,34 @@ end
             _prob = ODEProblem(_fn, [2.0, 0.0], (0.0, 1.0), 1.0)
             _integ = init(_prob; initializealg = NoInit())
 
-            u0, p, success = SciMLBase.get_initial_values(
-                _prob, _integ, _fn, SciMLBase.OverrideInit(), Val(false); abstol, reltol)
+            u0, p,
+                success = SciMLBase.get_initial_values(
+                _prob, _integ, _fn, SciMLBase.OverrideInit(), Val(false); abstol, reltol
+            )
 
             @test u0 ≈ [1.0, 1.0]
+            @test p ≈ 1.0
+            @test success
+        end
+        @testset "with kwargs provided to `get_initial_values`" begin
+            u0, p,
+                success = SciMLBase.get_initial_values(
+                prob, integ, fn, SciMLBase.OverrideInit(),
+                Val(false); nlsolve_alg = NewtonRaphson(), abstol, reltol, u0 = [-1.0, 1.0]
+            )
+            @test u0 ≈ [2.0, -2.0]
             @test p ≈ 1.0
             @test success
         end
     end
 
     @testset "Solves with non-integrator value provider" begin
-        _integ = ProblemState(; u = integ.u, p = parameter_values(integ), t = integ.t)
-        u0, p, success = SciMLBase.get_initial_values(
+        _integ = ProblemState(; integ.u, p = parameter_values(integ), integ.t)
+        u0, p,
+            success = SciMLBase.get_initial_values(
             prob, _integ, fn, SciMLBase.OverrideInit(),
-            Val(false); nlsolve_alg = NewtonRaphson(), abstol, reltol)
+            Val(false); nlsolve_alg = NewtonRaphson(), abstol, reltol
+        )
 
         @test u0 ≈ [2.0, 2.0]
         @test p ≈ 1.0
@@ -207,10 +302,51 @@ end
         prob = ODEProblem(fn, [2.0, 0.0], (0.0, 1.0), 0.0)
         integ = init(prob; initializealg = NoInit())
 
-        u0, p, success = SciMLBase.get_initial_values(
+        u0, p,
+            success = SciMLBase.get_initial_values(
             prob, integ, fn, SciMLBase.OverrideInit(),
-            Val(false); nlsolve_alg = NewtonRaphson(), abstol, reltol)
+            Val(false); nlsolve_alg = NewtonRaphson(), abstol, reltol
+        )
         @test u0 ≈ [1.0, 1.0]
+        @test p ≈ 1.0
+        @test success
+    end
+
+    @testset "`is_update_oop` flag" begin
+        initprob = remake(initprob; u0 = ones(2), p = ones(1))
+        update_initializeprob = function (initprob, valp)
+            return remake(initprob; p = [valp.u[1]])
+        end
+        initdata = SciMLBase.OverrideInitData(
+            initprob, update_initializeprob, initprobmap,
+            initprobpmap; is_update_oop = Val(true)
+        )
+        fn = ODEFunction(rhs2; initialization_data = initdata)
+        prob = ODEProblem(fn, [2.0, 0.0], (0.0, 1.0), 0.0)
+        integ = init(prob; initializealg = NoInit())
+        u0, p,
+            success = SciMLBase.get_initial_values(
+            prob, integ, fn, SciMLBase.OverrideInit(), Val(false);
+            nlsolve_alg = NewtonRaphson(), abstol, reltol
+        )
+        @test u0 ≈ [2.0, 2.0]
+        @test p ≈ 1.0
+        @test success
+    end
+
+    @testset "Solves without `initializeprobmap`" begin
+        initdata = SciMLBase.@set initialization_data.initializeprobmap = nothing
+        fn = ODEFunction(rhs2; initialization_data = initdata)
+        prob = ODEProblem(fn, [2.0, 0.0], (0.0, 1.0), 0.0)
+        integ = init(prob; initializealg = NoInit())
+
+        u0, p,
+            success = SciMLBase.get_initial_values(
+            prob, integ, fn, SciMLBase.OverrideInit(),
+            Val(false); nlsolve_alg = NewtonRaphson(), abstol, reltol
+        )
+
+        @test u0 ≈ [2.0, 0.0]
         @test p ≈ 1.0
         @test success
     end
@@ -221,74 +357,113 @@ end
         prob = ODEProblem(fn, [2.0, 0.0], (0.0, 1.0), 0.0)
         integ = init(prob; initializealg = NoInit())
 
-        u0, p, success = SciMLBase.get_initial_values(
+        u0, p,
+            success = SciMLBase.get_initial_values(
             prob, integ, fn, SciMLBase.OverrideInit(),
-            Val(false); nlsolve_alg = NewtonRaphson(), abstol, reltol)
+            Val(false); nlsolve_alg = NewtonRaphson(), abstol, reltol
+        )
 
         @test u0 ≈ [2.0, 2.0]
         @test p ≈ 0.0
         @test success
     end
 
-    @testset "DAEProblem" begin
-        function daerhs(du, u, p, t)
-            return [u[1] * t + p, u[1]^2 - u[2]^2]
-        end
-        # unknowns are u[2], p, D(u[1]), D(u[2]). Parameters are u[1], t
-        initprob = NonlinearProblem([1.0, 1.0, 1.0, 1.0], [1.0, 0.0]) do x, _p
-            u2, p, du1, du2 = x
-            u1, t = _p
-            return [u1^3 - u2^3, p^2 - 2p + 1, du1 - u1 * t - p, 2u1 * du1 - 2u2 * du2]
-        end
+    @testset "Initialization status for `SCCNonlinearProblem`" begin
+        initprob = SCCNonlinearProblem([initprob], [Returns(nothing)])
+        initialization_data = SciMLBase.OverrideInitData(
+            initprob, nothing, nothing, nothing
+        )
+        fn = ODEFunction(rhs2; initialization_data)
+        prob = ODEProblem(fn, [2.0, 0.0], (0.0, 1.0), 0.0)
+        @test SciMLBase.initialization_status(prob) == SciMLBase.FULLY_DETERMINED
+    end
 
+    @testset "Trivial initialization" begin
+        initprob = NonlinearProblem(Returns(nothing), nothing, [1.0])
         update_initializeprob! = function (iprob, integ)
-            iprob.p[1] = integ.u[1]
-            iprob.p[2] = integ.t
+            # just to access the current time and use it as a number, so this errors
+            # if run on a problem with `current_time(prob) === nothing`
+            iprob.p[1] = current_time(integ) + 1
+            iprob.p[1] = state_values(integ)[1]
         end
         initprobmap = function (nlsol)
-            return [parameter_values(nlsol)[1], nlsol.u[1]]
+            u1 = parameter_values(nlsol)[1]
+            return [u1, u1]
         end
         initprobpmap = function (_, nlsol)
-            return nlsol.u[2]
-        end
-        initprob_du0map = function (nlsol)
-            return nlsol.u[3:4]
+            return 0.0
         end
         initialization_data = SciMLBase.OverrideInitData(
-            initprob, update_initializeprob!, initprobmap, initprobpmap, initprob_du0map)
-        fn = DAEFunction(daerhs; initialization_data)
-        prob = DAEProblem(fn, [0.0, 0.0], [2.0, 0.0], (0.0, 1.0), 0.0)
-        integ = init(prob, DImplicitEuler(); initializealg = NoInit())
+            initprob, update_initializeprob!, initprobmap, initprobpmap
+        )
+        fn = ODEFunction(rhs2; initialization_data)
+        prob = ODEProblem(fn, [2.0, 0.0], (0.0, 1.0), 0.0)
+        @test SciMLBase.initialization_status(prob) == SciMLBase.FULLY_DETERMINED
+        integ = init(prob; initializealg = NoInit())
 
-        initialization_data2 = SciMLBase.OverrideInitData(
-            initprob, update_initializeprob!, initprobmap, initprobpmap)
-        fn2 = DAEFunction(daerhs; initialization_data = initialization_data2)
-        prob2 = DAEProblem(fn2, [0.0, 0.0], [2.0, 0.0], (0.0, 1.0), 0.0)
-        integ2 = init(prob2, DImplicitEuler(); initializealg = NoInit())
+        u0, p,
+            success = SciMLBase.get_initial_values(
+            prob, integ, fn, SciMLBase.OverrideInit(), Val(false)
+        )
+        @test u0 ≈ [2.0, 2.0]
+        @test p ≈ 0.0
+        @test success
 
-        nlsolve_alg = FastShortcutNonlinearPolyalg()
-        @testset "Doesn't return `du0` by default" begin
-            @test length(SciMLBase.get_initial_values(
-                prob, integ, fn, SciMLBase.OverrideInit(),
-                Val(false); nlsolve_alg, abstol, reltol)) == 3
-        end
-        @testset "`du0 === nothing` if missing `du0map`" begin
-            du0, u0, p, success = SciMLBase.get_initial_values(
-                prob2, integ2, fn2, SciMLBase.OverrideInit(), Val(false);
-                nlsolve_alg, abstol, reltol, return_du0 = true)
-            @test du0 === nothing
-            @test u0 ≈ [2.0, 2.0]
-            @test p ≈ 1.0
-            @test success
-        end
-        @testset "With `return_du0 = true`" begin
-            du0, u0, p, success = SciMLBase.get_initial_values(
-                prob, integ, fn, SciMLBase.OverrideInit(), Val(false);
-                nlsolve_alg, abstol, reltol, return_du0 = true)
-            @test du0 ≈ [1.0, 1.0]
-            @test u0 ≈ [2.0, 2.0]
-            @test p ≈ 1.0
-            @test success
+        @testset "Doesn't run in `remake` if `tspan == (nothing, nothing)`" begin
+            prob = ODEProblem(fn, [2.0, 0.0], (nothing, nothing), 0.0)
+            @test_nowarn remake(prob)
         end
     end
+
+    @testset "Initialization status for overdetermined case" begin
+        initfn = NonlinearFunction(; resid_prototype = ones(3)) do u, p
+            return [u[1] - 1.0, u[2] - 1.0, u[1] * u[2] - 1.0]
+        end
+        initprob = NonlinearLeastSquaresProblem(initfn, ones(2))
+        initialization_data = SciMLBase.OverrideInitData(
+            initprob, nothing, nothing, nothing
+        )
+        fn = ODEFunction(rhs2; initialization_data)
+        prob = ODEProblem(fn, [2.0, 0.0], (0.0, 1.0), 0.0)
+        @test SciMLBase.initialization_status(prob) == SciMLBase.OVERDETERMINED
+        @test SciMLBase.is_overdetermined_initialization(prob)
+    end
+
+    @testset "Initialization status for underdetermined case" begin
+        initfn = NonlinearFunction(; resid_prototype = ones(1)) do u, p
+            return [u[1] - 1.0]
+        end
+        initprob = NonlinearLeastSquaresProblem(initfn, ones(2))
+        initialization_data = SciMLBase.OverrideInitData(
+            initprob, nothing, nothing, nothing
+        )
+        fn = ODEFunction(rhs2; initialization_data)
+        prob = ODEProblem(fn, [2.0, 0.0], (0.0, 1.0), 0.0)
+        @test SciMLBase.initialization_status(prob) == SciMLBase.UNDERDETERMINED
+        @test !SciMLBase.is_overdetermined_initialization(prob)
+    end
+end
+
+@testset "Sensitivity solution developer interface" begin
+    prob = ODEProblem((u, p, t) -> u, [1.0], (0.0, 1.0))
+    sol = solve(prob, Tsit5(); saveat = [0.0, 1.0])
+    sensitivity_sol = SciMLBase.sensitivity_solution(sol, [[2.0], [3.0]], [0.0, 1.0])
+
+    @test sensitivity_sol.prob === sol.prob
+    @test sensitivity_sol.alg === sol.alg
+    @test sensitivity_sol.u == [[2.0], [3.0]]
+    @test sensitivity_sol.t == [0.0, 1.0]
+end
+
+@testset "NoInit" begin
+    prob = ODEProblem(ones(2), (0.0, 1.0), ones(2)) do u, p, t
+        return u
+    end
+    u, p,
+        success = SciMLBase.get_initial_values(
+        prob, prob, prob.f, SciMLBase.NoInit(), Val(true)
+    )
+    @test u == ones(2)
+    @test p == ones(2)
+    @test success
 end
