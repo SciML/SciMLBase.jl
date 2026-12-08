@@ -95,6 +95,60 @@ end
     @test compat_sol.original == [0.1, 0.2]
 end
 
+@testset "NonlinearSolution timer_outputs" begin
+    u = [1.0, 2.0]
+    resid = [0.0, 0.0]
+    new_u = [3.0, 4.0]
+    prob = NonlinearProblem((u, p) -> u .^ 2 .- p, u, 2.0)
+    timer = Dict("solve" => 1.0)
+    untimed = SciMLBase.NonlinearSolution(
+        u, resid, prob, nothing, ReturnCode.Success,
+        nothing, nothing, nothing, nothing, nothing
+    )
+    @test untimed.timer_outputs === nothing
+
+    @testset "Explicit type parameters" begin
+        params10 = (
+            Float64, 1, typeof(u), typeof(resid), typeof(prob), Nothing,
+            Any, Nothing, Nothing, Nothing,
+        )
+        args = (
+            u, resid, prob, nothing, ReturnCode.Success, [0.1, 0.2],
+            nothing, nothing, nothing, nothing,
+        )
+        for params in (params10, (params10..., ReturnCode.T))
+            legacy = SciMLBase.NonlinearSolution{params...}(args...)
+            @test legacy isa SciMLBase.NonlinearSolution{params...}
+            @test fieldtype(typeof(legacy), :original) === Any
+            @test fieldtype(typeof(legacy), :retcode) === ReturnCode.T
+            @test legacy.timer_outputs === nothing
+
+            timed = SciMLBase.NonlinearSolution{params...}(args..., timer)
+            @test timed.timer_outputs === timer
+            @test fieldtype(typeof(timed), :original) === Any
+        end
+    end
+
+    @testset "build_solution" begin
+        timed = SciMLBase.build_solution(
+            prob, nothing, u, resid; retcode = ReturnCode.Success, timer_outputs = timer
+        )
+        @test timed.timer_outputs === timer
+        @test SciMLBase.build_solution(prob, nothing, u, resid).timer_outputs === nothing
+    end
+
+    @testset "sensitivity_solution" begin
+        timed = SciMLBase.NonlinearSolution(
+            u, resid, prob, nothing, ReturnCode.Success,
+            nothing, nothing, nothing, nothing, nothing, timer
+        )
+        sens = SciMLBase.sensitivity_solution(timed, new_u)
+        @test sens.u == new_u
+        @test sens.timer_outputs === timer
+        @test SciMLBase.sensitivity_solution(untimed, new_u).timer_outputs === nothing
+    end
+end
+
 struct MockParameterTimeseriesSolution <:
     SciMLBase.AbstractODESolution{Float64, 2, Vector{Vector{Float64}}}
     discretes::ParameterTimeseriesCollection
