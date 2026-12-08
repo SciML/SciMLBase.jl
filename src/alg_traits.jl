@@ -566,3 +566,43 @@ than silently falling back to global randomness. The conservative default is
 """
 supports_solve_rng(::AbstractSciMLProblem, alg) = false
 supports_solve_rng(prob, alg) = false  # fallback for non-problem types (e.g., Vector of problems)
+
+"""
+    alg_benchmark_spec(::Type{T}) -> Union{Nothing, NamedTuple, Tuple}
+    alg_benchmark_spec(alg) -> Union{Nothing, NamedTuple, Tuple}
+
+Declarative benchmark specification trait for solver algorithm types across SciML
+domains (`AbstractODEAlgorithm`, `AbstractNonlinearAlgorithm`,
+`AbstractOptimizationAlgorithm`, `AbstractLinearAlgorithm`, etc.).
+
+Solver packages define a method dispatching on `::Type{<:MyAlg}` so both type-level
+queries (`alg_benchmark_spec(MyAlg)`) and instance-level queries
+(`alg_benchmark_spec(MyAlg())`) work identically without instantiating the solver, and
+benchmarking tools can discover registered solvers via `methods(SciMLBase.alg_benchmark_spec)`.
+Wrapper packages (such as optimization wrappers around external solver types) may also
+define methods for foreign solver types.
+
+Return `nothing` when an algorithm does not advertise benchmark metadata, a `NamedTuple`
+describing a single canonical configuration, or a `Tuple{Vararg{NamedTuple}}` when one
+solver type exposes multiple standard benchmark configurations (for example, distinct
+linear solvers or step variants).
+
+Standard `NamedTuple` fields recognized by downstream benchmarking tooling (all optional
+except `id`, `domains`, and `coverage`):
+- `id::Symbol`: stable identifier for plan selection and exclusions.
+- `name::String`: human-readable display label (defaults to `string(T)`).
+- `provider::Symbol`: provider bucket (e.g. `:ordinarydiffeq`, `:nonlinearsolve`, `:sundials`).
+- `families::Tuple{Vararg{Symbol}}`: method family tags (e.g. `(:explicit_rk,)`, `(:bdf, :multistep)`).
+- `domains::Tuple{Vararg{Symbol}}`: problem domains (e.g. `(:nonstiff,)`, `(:stiff,)`, `(:nonlinear,)`).
+- `coverage::Symbol`: preset tier (`:core`, `:recommended`, `:comprehensive`).
+- `roles::Tuple{Vararg{Symbol}}`: optional preset roles (`:recommended`, `:reference`).
+- `tags::Tuple{Vararg{Symbol}}`: extra metadata tags (e.g. `(:simd,)`, `(:external,)`).
+- `kwargs::NamedTuple`: default keyword arguments forwarded to the solver constructor.
+- `constructor::Function`: optional zero-argument or `(ctx, ext) -> alg` factory overriding default `T(; kwargs...)` construction.
+- `capabilities::NamedTuple`: domain-specific capabilities such as `(; dense = true, static = true, autodiff = true)`.
+- `applicable`: optional predicate `ctx -> Bool` or `ctx -> (Bool, String)` filtering inapplicable contexts with an exclusion reason.
+
+The default for unregistered types is `nothing`.
+"""
+alg_benchmark_spec(::Type) = nothing
+alg_benchmark_spec(alg) = alg_benchmark_spec(typeof(alg))

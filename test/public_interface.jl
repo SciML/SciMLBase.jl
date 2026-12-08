@@ -962,3 +962,56 @@ if isdefined(Base, :ispublic)
         end
     end
 end
+
+struct BenchmarkSpecDummyAlg <: SciMLBase.AbstractODEAlgorithm end
+struct BenchmarkSpecParamAlg{T} <: SciMLBase.AbstractODEAlgorithm
+    param::T
+end
+BenchmarkSpecParamAlg(; param = 1) = BenchmarkSpecParamAlg(param)
+struct BenchmarkSpecUnregisteredAlg <: SciMLBase.AbstractODEAlgorithm end
+
+SciMLBase.alg_benchmark_spec(::Type{<:BenchmarkSpecDummyAlg}) = (
+    id = :dummy_alg,
+    name = "DummyAlg",
+    families = (:explicit_rk,),
+    domains = (:nonstiff,),
+    coverage = :core,
+    capabilities = (dense = true, static = false),
+)
+
+SciMLBase.alg_benchmark_spec(::Type{<:BenchmarkSpecParamAlg}) = (
+    (
+        id = :param_alg_a,
+        families = (:bdf,),
+        domains = (:stiff,),
+        coverage = :recommended,
+        kwargs = (param = 1,),
+    ),
+    (
+        id = :param_alg_b,
+        families = (:bdf,),
+        domains = (:stiff,),
+        coverage = :comprehensive,
+        kwargs = (param = 2,),
+    ),
+)
+
+@testset "alg_benchmark_spec trait" begin
+    @test Base.ispublic(SciMLBase, :alg_benchmark_spec)
+    @test Base.Docs.hasdoc(SciMLBase, :alg_benchmark_spec)
+    @test SciMLBase.alg_benchmark_spec(BenchmarkSpecUnregisteredAlg) === nothing
+    @test SciMLBase.alg_benchmark_spec(BenchmarkSpecUnregisteredAlg()) === nothing
+
+    spec = SciMLBase.alg_benchmark_spec(BenchmarkSpecDummyAlg)
+    @test spec isa NamedTuple
+    @test spec.id === :dummy_alg
+    @test spec.coverage === :core
+    @test SciMLBase.alg_benchmark_spec(BenchmarkSpecDummyAlg()) == spec
+
+    mspec = SciMLBase.alg_benchmark_spec(BenchmarkSpecParamAlg)
+    @test mspec isa Tuple
+    @test length(mspec) == 2
+    @test SciMLBase.alg_benchmark_spec(BenchmarkSpecParamAlg()) == mspec
+
+    @test length(methods(SciMLBase.alg_benchmark_spec)) >= 4
+end
