@@ -568,8 +568,104 @@ supports_solve_rng(::AbstractSciMLProblem, alg) = false
 supports_solve_rng(prob, alg) = false  # fallback for non-problem types (e.g., Vector of problems)
 
 """
-    alg_spec(::Type{T}) -> Union{Nothing, NamedTuple, Tuple}
-    alg_spec(alg) -> Union{Nothing, NamedTuple, Tuple}
+    AbstractAlgSpec
+
+Abstract supertype for domain-specific declarative solver metadata specifications returned by
+[`alg_spec`](@ref). Each problem domain (ODEs, nonlinear systems, optimization, linear
+solvers, etc.) defines a concrete subtype with validated domain fields so downstream
+tooling can inspect and dispatch on typed specifications without schema drift.
+"""
+abstract type AbstractAlgSpec end
+
+"""
+    ODEAlgSpec(; id, name = String(id), provider = nothing, families = (),
+        domains = (:nonstiff,), coverage = :recommended, roles = (), tags = (),
+        dense = true, static = false, autodiff = nothing, mass_matrix = true,
+        kwargs = NamedTuple(), constructor = nothing, applicable = nothing)
+
+Declarative metadata specification (`<: AbstractAlgSpec`) for ordinary differential
+equation and DAE algorithms.
+
+- `id::Symbol`: stable identifier for solver selection, plans, and exclusions.
+- `name::String`: human-readable display label (defaults to `String(id)`).
+- `provider::Union{Nothing, Symbol}`: optional provider identifier (inferred from module when `nothing`).
+- `families::Tuple{Vararg{Symbol}}`: method family tags (e.g. `(:explicit_rk,)`, `(:bdf, :multistep)`).
+- `domains::Tuple{Vararg{Symbol}}`: applicability domains (e.g. `(:nonstiff,)`, `(:stiff,)`).
+- `coverage::Symbol`: preset tier (`:core`, `:recommended`, or `:comprehensive`).
+- `roles::Tuple{Vararg{Symbol}}`: optional preset roles (`:recommended`, `:reference`).
+- `tags::Tuple{Vararg{Symbol}}`: extra metadata tags (e.g. `(:simd,)`, `(:external,)`).
+- `dense::Bool`: whether dense output / continuous interpolation is supported.
+- `static::Bool`: whether out-of-place `StaticArrays` / immutable problems are supported.
+- `autodiff::Union{Nothing, Bool}`: Jacobian AD support (`nothing` lets consumers infer from struct fields).
+- `mass_matrix::Bool`: whether problems with nontrivial mass matrices are supported.
+- `kwargs`: default keyword arguments forwarded to the solver constructor.
+- `constructor`: optional zero-argument or `(ctx, env) -> alg` factory overriding `T(; kwargs...)`.
+- `applicable`: optional predicate `ctx -> Bool` or `ctx -> (Bool, String)` filtering contexts.
+"""
+struct ODEAlgSpec{K, F, A} <: AbstractAlgSpec
+    id::Symbol
+    name::String
+    provider::Union{Nothing, Symbol}
+    families::Tuple{Vararg{Symbol}}
+    domains::Tuple{Vararg{Symbol}}
+    coverage::Symbol
+    roles::Tuple{Vararg{Symbol}}
+    tags::Tuple{Vararg{Symbol}}
+    dense::Bool
+    static::Bool
+    autodiff::Union{Nothing, Bool}
+    mass_matrix::Bool
+    kwargs::K
+    constructor::F
+    applicable::A
+end
+
+function ODEAlgSpec(;
+        id::Symbol,
+        name::AbstractString = String(id),
+        provider::Union{Nothing, Symbol} = nothing,
+        families = (),
+        domains = (:nonstiff,),
+        coverage::Symbol = :recommended,
+        roles = (),
+        tags = (),
+        dense::Bool = true,
+        static::Bool = false,
+        autodiff::Union{Nothing, Bool} = nothing,
+        mass_matrix::Bool = true,
+        kwargs = NamedTuple(),
+        constructor = nothing,
+        applicable = nothing,
+    )
+    coverage in (:core, :recommended, :comprehensive) || throw(
+        ArgumentError(
+            "Unknown coverage level :$coverage; expected :core, :recommended, or :comprehensive"
+        )
+    )
+    return ODEAlgSpec(
+        id,
+        String(name),
+        provider,
+        Tuple{Vararg{Symbol}}(families),
+        Tuple{Vararg{Symbol}}(domains),
+        coverage,
+        Tuple{Vararg{Symbol}}(roles),
+        Tuple{Vararg{Symbol}}(tags),
+        dense,
+        static,
+        autodiff,
+        mass_matrix,
+        kwargs,
+        constructor,
+        applicable,
+    )
+end
+
+"""
+    alg_spec(::Type{T}) -> Union{Nothing, AbstractAlgSpec, Tuple}
+    alg_spec(alg) -> Union{Nothing, AbstractAlgSpec, Tuple}
+    alg_spec(::Type{<:AbstractSciMLProblem}, ::Type{T}) -> Union{Nothing, AbstractAlgSpec, Tuple}
+    alg_spec(prob::AbstractSciMLProblem, alg) -> Union{Nothing, AbstractAlgSpec, Tuple}
 
 Declarative metadata specification trait for solver algorithm types across SciML
 domains (`AbstractODEAlgorithm`, `AbstractNonlinearAlgorithm`,
@@ -577,33 +673,18 @@ domains (`AbstractODEAlgorithm`, `AbstractNonlinearAlgorithm`,
 use `alg_spec` for solver discovery, auto-selection, tagging, benchmarking, UI/docs
 generation, and capability filtering without instantiating solvers.
 
-Solver packages define a method dispatching on `::Type{<:MyAlg}` so both type-level
-queries (`alg_spec(MyAlg)`) and instance-level queries (`alg_spec(MyAlg())`) work
-identically without instantiating the solver, and callers can enumerate registered
-solvers via `methods(SciMLBase.alg_spec)`. Wrapper packages (such as optimization wrappers
-around external solver types) may also define methods for foreign solver types.
-
-Return `nothing` when an algorithm does not advertise declarative metadata, a `NamedTuple`
-describing a single canonical configuration, or a `Tuple{Vararg{NamedTuple}}` when one
-solver type exposes multiple standard configurations (for example, distinct linear solvers
-or solver presets).
-
-Standard `NamedTuple` fields recognized by downstream SciML tooling (optional per use case;
-typically `id`, `domains`, and `coverage` are present):
-- `id::Symbol`: stable identifier for solver selection, plans, and exclusions.
-- `name::String`: human-readable display label (defaults to `string(T)`).
-- `provider::Symbol`: provider bucket (e.g. `:ordinarydiffeq`, `:nonlinearsolve`, `:sundials`).
-- `families::Tuple{Vararg{Symbol}}`: method family tags (e.g. `(:explicit_rk,)`, `(:bdf, :multistep)`).
-- `domains::Tuple{Vararg{Symbol}}`: problem domains (e.g. `(:nonstiff,)`, `(:stiff,)`, `(:nonlinear,)`).
-- `coverage::Symbol`: preset tier (`:core`, `:recommended`, `:comprehensive`).
-- `roles::Tuple{Vararg{Symbol}}`: optional preset roles (`:recommended`, `:reference`).
-- `tags::Tuple{Vararg{Symbol}}`: extra metadata tags (e.g. `(:simd,)`, `(:external,)`).
-- `kwargs::NamedTuple`: default keyword arguments forwarded to the solver constructor.
-- `constructor::Function`: optional zero-argument or `(ctx, ext) -> alg` factory overriding default `T(; kwargs...)` construction.
-- `capabilities::NamedTuple`: domain-specific capabilities such as `(; dense = true, static = true, autodiff = true)`.
-- `applicable`: optional predicate `ctx -> Bool` or `ctx -> (Bool, String)` filtering inapplicable contexts with a reason.
+Solver packages define a primary method dispatching on `::Type{<:MyAlg}` returning a
+domain-specific `<: AbstractAlgSpec` struct (such as [`ODEAlgSpec`](@ref)) or a tuple of
+specs when one solver exposes multiple standard configurations. When a solver behaves
+differently for specific problem types (e.g., `SplitODEProblem` or
+`NonlinearLeastSquaresProblem`), packages may also specialize
+`alg_spec(::Type{<:SpecificProblem}, ::Type{<:MyAlg})`; by default, the 2-argument
+problem-aware form delegates to the 1-argument `alg_spec(T)`. Wrapper packages may also
+define methods for unwrapped foreign solver types.
 
 The default for unregistered types is `nothing`.
 """
 alg_spec(::Type) = nothing
+alg_spec(::Type{<:AbstractSciMLProblem}, ::Type{T}) where {T} = alg_spec(T)
 alg_spec(alg) = alg_spec(typeof(alg))
+alg_spec(prob::AbstractSciMLProblem, alg) = alg_spec(typeof(prob), typeof(alg))

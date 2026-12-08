@@ -969,25 +969,36 @@ struct AlgSpecParamAlg{T} <: SciMLBase.AbstractODEAlgorithm
 end
 AlgSpecParamAlg(; param = 1) = AlgSpecParamAlg(param)
 struct AlgSpecUnregisteredAlg <: SciMLBase.AbstractODEAlgorithm end
+struct AlgSpecDummyProblem <: SciMLBase.AbstractODEProblem{Vector{Float64}, false, Nothing} end
 
-SciMLBase.alg_spec(::Type{<:AlgSpecDummyAlg}) = (
+SciMLBase.alg_spec(::Type{<:AlgSpecDummyAlg}) = SciMLBase.ODEAlgSpec(
     id = :dummy_alg,
     name = "DummyAlg",
     families = (:explicit_rk,),
     domains = (:nonstiff,),
     coverage = :core,
-    capabilities = (dense = true, static = false),
+    dense = true,
+    static = false,
+)
+
+SciMLBase.alg_spec(::Type{<:AlgSpecDummyProblem}, ::Type{<:AlgSpecDummyAlg}) =
+    SciMLBase.ODEAlgSpec(
+    id = :dummy_alg_prob_override,
+    name = "DummyAlgOverride",
+    families = (:explicit_rk,),
+    domains = (:stiff,),
+    coverage = :recommended,
 )
 
 SciMLBase.alg_spec(::Type{<:AlgSpecParamAlg}) = (
-    (
+    SciMLBase.ODEAlgSpec(
         id = :param_alg_a,
         families = (:bdf,),
         domains = (:stiff,),
         coverage = :recommended,
         kwargs = (param = 1,),
     ),
-    (
+    SciMLBase.ODEAlgSpec(
         id = :param_alg_b,
         families = (:bdf,),
         domains = (:stiff,),
@@ -997,21 +1008,39 @@ SciMLBase.alg_spec(::Type{<:AlgSpecParamAlg}) = (
 )
 
 @testset "alg_spec trait" begin
+    @test Base.ispublic(SciMLBase, :AbstractAlgSpec)
+    @test Base.ispublic(SciMLBase, :ODEAlgSpec)
     @test Base.ispublic(SciMLBase, :alg_spec)
+    @test Base.Docs.hasdoc(SciMLBase, :AbstractAlgSpec)
+    @test Base.Docs.hasdoc(SciMLBase, :ODEAlgSpec)
     @test Base.Docs.hasdoc(SciMLBase, :alg_spec)
+
     @test SciMLBase.alg_spec(AlgSpecUnregisteredAlg) === nothing
     @test SciMLBase.alg_spec(AlgSpecUnregisteredAlg()) === nothing
+    @test SciMLBase.alg_spec(AlgSpecDummyProblem, AlgSpecUnregisteredAlg) === nothing
+
+    @test_throws ArgumentError SciMLBase.ODEAlgSpec(id = :bad, coverage = :invalid)
 
     spec = SciMLBase.alg_spec(AlgSpecDummyAlg)
-    @test spec isa NamedTuple
+    @test spec isa SciMLBase.AbstractAlgSpec
+    @test spec isa SciMLBase.ODEAlgSpec
     @test spec.id === :dummy_alg
     @test spec.coverage === :core
+    @test spec.mass_matrix === true
     @test SciMLBase.alg_spec(AlgSpecDummyAlg()) == spec
+
+    prob_spec = SciMLBase.alg_spec(AlgSpecDummyProblem(), AlgSpecDummyAlg())
+    @test prob_spec.id === :dummy_alg_prob_override
+    @test SciMLBase.alg_spec(AlgSpecDummyProblem, AlgSpecDummyAlg) == prob_spec
+    # 2-arg form delegates to 1-arg form when no problem-type override exists
+    @test SciMLBase.alg_spec(AlgSpecDummyProblem(), AlgSpecParamAlg()) ==
+        SciMLBase.alg_spec(AlgSpecParamAlg)
 
     mspec = SciMLBase.alg_spec(AlgSpecParamAlg)
     @test mspec isa Tuple
     @test length(mspec) == 2
+    @test all(x -> x isa SciMLBase.ODEAlgSpec, mspec)
     @test SciMLBase.alg_spec(AlgSpecParamAlg()) == mspec
 
-    @test length(methods(SciMLBase.alg_spec)) >= 4
+    @test length(methods(SciMLBase.alg_spec)) >= 5
 end

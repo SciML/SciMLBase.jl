@@ -94,6 +94,8 @@ SciMLBase.has_init
 SciMLBase.has_step
 SciMLBase.supports_solve_rng
 SciMLBase.alg_order
+SciMLBase.AbstractAlgSpec
+SciMLBase.ODEAlgSpec
 SciMLBase.alg_spec
 SciMLBase.allowsbounds
 SciMLBase.requiresbounds
