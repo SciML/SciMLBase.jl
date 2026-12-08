@@ -66,205 +66,58 @@ Mooncake.tangent_type(::Type{<:SciMLBase.ODENLStepData}) = Mooncake.NoTangent
 @is_primitive MinimalCtx Tuple{typeof(SciMLBase.tmap), Any, Vararg}
 @is_primitive MinimalCtx Tuple{typeof(SciMLBase.responsible_map), Any, Vararg}
 
-# Helper to accumulate tangents
-function _accum_tangents(a::NoTangent, b::NoTangent)
-    return NoTangent()
-end
-function _accum_tangents(a::NoTangent, b)
-    return b
-end
-function _accum_tangents(a, b::NoTangent)
-    return a
-end
-function _accum_tangents(a::T, b::T) where {T <: Number}
-    return a + b
-end
-function _accum_tangents(a::Tuple, b::Tuple)
-    return map(_accum_tangents, a, b)
-end
-function _accum_tangents(a::NamedTuple{N}, b::NamedTuple{N}) where {N}
-    return NamedTuple{N}(map(_accum_tangents, values(a), values(b)))
-end
-function _accum_tangents(a, b)
-    # Fallback: try addition
-    return a + b
-end
-
-"""
-    rrule!! for SciMLBase.tmap
-
-Implements reverse-mode AD for tmap by:
-1. Forward pass: Compute primals and prepare pullback caches for each element
-2. Reverse pass: Read gradients from output fdata, compute input gradients via caches
-
-Note: For vectors, Mooncake uses fdata (tangent field of CoDual) for gradients,
-not rdata. The pullback receives NoRData() and must read the gradient from
-the output's fdata which was modified by the downstream operation.
-"""
 function rrule!!(
-        ::CoDual{typeof(SciMLBase.tmap)},
-        f_dual::CoDual{F},
-        args_dual::CoDual...
-    ) where {F}
-    # Extract primals and tangents (fdata)
+        mapper_dual::CoDual{M}, f_dual::CoDual, args_dual::CoDual...
+    ) where {M <: Union{typeof(SciMLBase.tmap), typeof(SciMLBase.responsible_map)}}
     f = primal(f_dual)
     args = map(primal, args_dual)
-    args_tangents = map(tangent, args_dual)
-
     n = length(args[1])
 
-    # Compute first element to determine output type
     if n == 0
-        # Empty case - infer type from function signature if possible
         T = Core.Compiler.return_type(f, Tuple{map(eltype, args)...})
         ys = Vector{T}(undef, 0)
-        return zero_fcodual(ys), NoPullback(zero_fcodual(SciMLBase.tmap), f_dual, args_dual...)
+        return zero_fcodual(ys), NoPullback(mapper_dual, f_dual, args_dual...)
     end
 
-    # Forward pass: compute values and prepare caches
-    caches = Vector{Any}(undef, n)
-
-    # Compute first element to get the type
-    arg_1 = ntuple(j -> args[j][1], length(args))
-    caches[1] = prepare_pullback_cache(f, arg_1...)
-    y1 = f(arg_1...)
-
-    # Create properly typed output vector and its tangent (fdata)
-    ys = Vector{typeof(y1)}(undef, n)
-    ys[1] = y1
-    ys_tangent = zeros(typeof(y1), n)
-
-    # Compute remaining elements
-    for i in 2:n
-        arg_i = ntuple(j -> args[j][i], length(args))
-        # Prepare cache for this call
-        caches[i] = prepare_pullback_cache(f, arg_i...)
-        # Compute primal value
-        ys[i] = f(arg_i...)
+    getindex_dual = zero_fcodual(getindex)
+    index_rules = map(arg -> build_rrule(getindex, arg, 1), args)
+    outputs = Vector{CoDual}(undef, n)
+    pullbacks = Vector{Any}(undef, n)
+    ys = SciMLBase._responsible_map(f, args) do i
+        i_dual = zero_fcodual(i)
+        indexed = map((rule, arg) -> rule(getindex_dual, arg, i_dual), index_rules, args_dual)
+        values_dual = map(first, indexed)
+        rule = build_rrule(f, map(primal, values_dual)...)
+        y_dual, pullback = rule(f_dual, values_dual...)
+        outputs[i] = y_dual
+        pullbacks[i] = pullback, map(last, indexed)
+        return primal(y_dual)
     end
 
-    # Create output CoDual - the tangent will be modified by downstream pullbacks
-    ys_codual = CoDual(ys, ys_tangent)
-
-    function tmap_pullback!!(::NoRData)
-        # For vectors, gradient comes from fdata (ys_tangent), not rdata
-        # The downstream operation (e.g., sum) will have modified ys_tangent
-
-        # Compute gradients for each element and accumulate into input tangents
-        Δf = NoTangent()
-
-        for i in 1:n
-            arg_i = ntuple(j -> args[j][i], length(args))
-            # Get cotangent for this element from output fdata
-            δ_i = ys_tangent[i]
-
-            # Use cache to compute pullback
-            _, tangents_i = value_and_pullback!!(caches[i], δ_i, f, arg_i...)
-            # tangents_i is (df, darg1, darg2, ...)
-
-            Δf = _accum_tangents(Δf, tangents_i[1])
-
-            # Accumulate into input tangents (fdata)
-            for j in 1:length(args)
-                args_tangents[j][i] += tangents_i[j + 1]
-            end
-        end
-
-        # Return NoRData for all args since gradients are in fdata
-        Δargs = ntuple(_ -> NoRData(), length(args))
-        return NoTangent(), Δf, Δargs...
+    # Use the callback's forward data so repeated references share one cotangent.
+    ys_tangent = Mooncake.tangent_type(typeof(ys))(undef, n)
+    for i in eachindex(ys)
+        ys_tangent[i] = tangent(tangent(outputs[i]), instantiate(lazy_zero_rdata(ys[i])))
     end
+    f_zero = lazy_zero_rdata(f)
+    args_zero = map(lazy_zero_rdata, args)
 
-    return ys_codual, tmap_pullback!!
-end
-
-"""
-    rrule!! for SciMLBase.responsible_map
-
-Implements reverse-mode AD for responsible_map by:
-1. Forward pass: Compute primals and prepare pullback caches for each element
-2. Reverse pass: Read gradients from output fdata, compute input gradients in reverse order (for stateful f)
-
-Note: For vectors, Mooncake uses fdata (tangent field of CoDual) for gradients,
-not rdata. The pullback receives NoRData() and must read the gradient from
-the output's fdata which was modified by the downstream operation.
-"""
-function rrule!!(
-        ::CoDual{typeof(SciMLBase.responsible_map)},
-        f_dual::CoDual{F},
-        args_dual::CoDual...
-    ) where {F}
-    # Extract primals and tangents (fdata)
-    f = primal(f_dual)
-    args = map(primal, args_dual)
-    args_tangents = map(tangent, args_dual)
-
-    n = length(args[1])
-
-    # Compute first element to determine output type
-    if n == 0
-        # Empty case - infer type from function signature if possible
-        T = Core.Compiler.return_type(f, Tuple{map(eltype, args)...})
-        ys = Vector{T}(undef, 0)
-        return zero_fcodual(ys), NoPullback(zero_fcodual(SciMLBase.responsible_map), f_dual, args_dual...)
-    end
-
-    # Forward pass: compute values and prepare caches
-    caches = Vector{Any}(undef, n)
-
-    # Compute first element to get the type
-    arg_1 = ntuple(j -> args[j][1], length(args))
-    caches[1] = prepare_pullback_cache(f, arg_1...)
-    y1 = f(arg_1...)
-
-    # Create properly typed output vector and its tangent (fdata)
-    ys = Vector{typeof(y1)}(undef, n)
-    ys[1] = y1
-    ys_tangent = zeros(typeof(y1), n)
-
-    # Compute remaining elements
-    for i in 2:n
-        arg_i = ntuple(j -> args[j][i], length(args))
-        # Prepare cache for this call
-        caches[i] = prepare_pullback_cache(f, arg_i...)
-        # Compute primal value
-        ys[i] = f(arg_i...)
-    end
-
-    # Create output CoDual - the tangent will be modified by downstream pullbacks
-    ys_codual = CoDual(ys, ys_tangent)
-
-    function responsible_map_pullback!!(::NoRData)
-        # For vectors, gradient comes from fdata (ys_tangent), not rdata
-        # The downstream operation (e.g., sum) will have modified ys_tangent
-
-        # Compute gradients for each element and accumulate into input tangents
-        # Apply pullbacks in reverse order for correctness with stateful f
-        Δf = NoTangent()
-
+    function ensemble_map_pullback!!(::NoRData)
+        Δf = instantiate(f_zero)
+        Δargs = map(instantiate, args_zero)
         for i in n:-1:1
-            arg_i = ntuple(j -> args[j][i], length(args))
-            # Get cotangent for this element from output fdata
-            δ_i = ys_tangent[i]
-
-            # Use cache to compute pullback
-            _, tangents_i = value_and_pullback!!(caches[i], δ_i, f, arg_i...)
-            # tangents_i is (df, darg1, darg2, ...)
-
-            Δf = _accum_tangents(Δf, tangents_i[1])
-
-            # Accumulate into input tangents (fdata)
-            for j in 1:length(args)
-                args_tangents[j][i] += tangents_i[j + 1]
+            pullback, index_pullbacks = pullbacks[i]
+            df, dvalues... = pullback(rdata(ys_tangent[i]))
+            Δf = increment!!(Δf, df)
+            Δargs = map(Δargs, index_pullbacks, dvalues) do darg, index_pullback, dvalue
+                _, dindexed, _ = index_pullback(dvalue)
+                increment!!(darg, dindexed)
             end
         end
-
-        # Return NoRData for all args since gradients are in fdata
-        Δargs = ntuple(_ -> NoRData(), length(args))
-        return NoTangent(), Δf, Δargs...
+        return NoRData(), Δf, Δargs...
     end
 
-    return ys_codual, responsible_map_pullback!!
+    return CoDual(ys, ys_tangent), ensemble_map_pullback!!
 end
 
 # =============================================================================
