@@ -457,3 +457,86 @@ end
     @test ss isa SciMLBase.SavedSubsystem
     @test SciMLBase.get_saved_state_idxs(ss) == [1]
 end
+
+@testset "observed ProblemState carries delay history" begin
+    struct NonMarkovHistorySol <:
+        SciMLBase.AbstractODESolution{Float64, 1, Vector{Float64}} end
+    struct MarkovHistorySol <:
+        SciMLBase.AbstractODESolution{Float64, 1, Vector{Float64}} end
+    SymbolicIndexingInterface.is_markovian(::NonMarkovHistorySol) = false
+    SymbolicIndexingInterface.is_markovian(::MarkovHistorySol) = true
+    SymbolicIndexingInterface.get_history_function(::NonMarkovHistorySol) = :sol_history
+    nonmarkov = SciMLBase._observed_problem_state(
+        NonMarkovHistorySol(), [1.0], nothing, 0.0
+    )
+    @test nonmarkov.h === :sol_history
+    markov = SciMLBase._observed_problem_state(MarkovHistorySol(), [1.0], nothing, 0.0)
+    @test markov.h === nothing
+end
+
+@testset "DDE solution history at the integration start" begin
+    function prehistory(p, t; idxs = nothing)
+        u = [p + t, 2t]
+        return idxs === nothing ? u : u[idxs]
+    end
+    function prehistory(p, t, ::Type{Val{1}}; idxs = nothing)
+        du = [1.0, 2.0]
+        return idxs === nothing ? du : du[idxs]
+    end
+    function prehistory(out, p, t; idxs = nothing)
+        return out .= prehistory(p, t; idxs)
+    end
+    function prehistory(out, p, t, deriv::Type{Val{1}}; idxs = nothing)
+        return out .= prehistory(p, t, deriv; idxs)
+    end
+
+    u0 = [10.0, 20.0]
+    prob = DDEProblem((u, h, p, t) -> u, u0, prehistory, (1.0, 2.0), 2.0)
+    sol = SciMLBase.build_solution(prob, nothing, [1.0, 2.0], [u0, [14.0, 28.0]])
+    h = SymbolicIndexingInterface.get_history_function(sol)
+
+    @test h(3.0, 0.5) == [3.5, 1.0]
+    @test h(3.0, 0.5; idxs = 2) == 1.0
+    @test h(3.0, 0.5, Val{0}) == [3.5, 1.0]
+    @test h(3.0, 0.5, Val{1}) == [1.0, 2.0]
+    @test h(3.0, 0.5, Val{1}; idxs = 2) == 2.0
+    out = zeros(1)
+    h(out, 3.0, 0.5; idxs = [2])
+    @test out == [1.0]
+    h(out, 3.0, 0.5, Val{1}; idxs = [2])
+    @test out == [2.0]
+    @test h(3.0, 1.0) == u0
+    @test h(3.0, 1.0, Val{1}) == [4.0, 8.0]
+    @test h(3.0, 1.5) == [12.0, 24.0]
+
+    times = [1.5, 0.5, 1.0]
+    @test (batch = h(3.0, times); batch isa DiffEqArray && batch.t == times)
+    @test h(3.0, times).u == [[12.0, 24.0], [3.5, 1.0], u0]
+    @test h(3.0, times, Val{1}; idxs = 2).u == [8.0, 2.0, 8.0]
+
+    function zero_history(p, t, ::Type{Val{0}}; idxs = nothing)
+        return prehistory(p, t; idxs)
+    end
+    function zero_history(out, p, t, ::Type{Val{0}}; idxs = nothing)
+        return out .= prehistory(p, t; idxs)
+    end
+    zero_prob = remake(prob; h = zero_history)
+    zero_sol = SciMLBase.build_solution(zero_prob, nothing, sol.t, sol.u)
+    tagged = SymbolicIndexingInterface.get_history_function(zero_sol)
+    @test tagged(3.0, 0.5, Val{0}) == [3.5, 1.0]
+    @test tagged(3.0, 0.5, Val{0}; idxs = 2) == 1.0
+    @test tagged(zeros(1), 3.0, 0.5, Val{0}; idxs = [2]) == [1.0]
+
+    sdde_prob = SDDEProblem(prob.f.f, (u, h, p, t) -> zero(u), u0, prehistory, prob.tspan, prob.p)
+    sdde_sol = SciMLBase.build_solution(sdde_prob, nothing, sol.t, sol.u)
+    sdde_h = SymbolicIndexingInterface.get_history_function(sdde_sol)
+    @test sdde_h(3.0, 0.5) == [3.5, 1.0]
+    @test sdde_h(3.0, 1.0) == u0
+
+    reverse_prob = remake(prob; tspan = (2.0, 1.0), h = (p, t) -> prehistory(p, t))
+    reverse_sol = SciMLBase.build_solution(reverse_prob, nothing, [2.0, 1.0], sol.u)
+    reverse_h = SymbolicIndexingInterface.get_history_function(reverse_sol)
+    @test reverse_h(3.0, 2.5) == [5.5, 5.0]
+    @test reverse_h(3.0, 2.0) == u0
+    @test reverse_h(3.0, 1.5) == [12.0, 24.0]
+end
