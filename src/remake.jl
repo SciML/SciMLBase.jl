@@ -1588,6 +1588,8 @@ end
             subprob = remake(subprob; u0 = _u0)
         end
         offset += N
+    elseif parameters_alias
+        subprob = remake(subprob; p = newp)
     end
 
     return (
