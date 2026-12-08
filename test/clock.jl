@@ -170,7 +170,7 @@ end
     # The start time and phase are converted to the time type before they are added.
     @test periodic_tick_time(Float64, periodic_schedule(Float64, 1.0f0, 2.0f0^-24, 0.5), 0) ===
         1.0 + 2.0^-24
-    @test periodic_tick_time(Float64, periodic_schedule(Float64, typemax(Int), 1, 0.5), 0) ===
+    @test periodic_tick_time(Float64, periodic_schedule(Float64, typemax(Int64), 1, 0.5), 0) ===
         2.0^63
     # With zero phase, the first tick is the start time, also when it is more precise
     # than the ambient BigFloat precision.
@@ -203,22 +203,23 @@ end
             (Float64, 0.0, 0, -1 // 3),
             (Float64, 1.0e15, 0, 1 // 3),
             (Float32, 0.0f0, 1 // 3, 1 // 10),
-            (Float32, 0.0f0, 0, 1 // (2^32 - 1)),
+            (Float32, 0.0f0, 0, 1 // (Int64(2)^32 - 1)),
             (Float16, Float16(0), 1 // 3, 1 // 7),
             (Float16, Float16(0), 0, 1 // 4096),
         )
         s = periodic_schedule(T, t0, phase, dt)
         origin = Rational{BigInt}(t0) + phase
-        ks = T === Float16 ? (1:2000) : [1:2000; 2^32 .+ (-300:300); 2^40]
+        ks = T === Float16 ? (1:2000) : Int64[1:2000; Int64(2)^32 .+ (-300:300); Int64(2)^40]
         @test all(k -> periodic_tick_time(T, s, k) === nearest_ieee(T, origin + k * big(dt)), ks)
     end
     # Midpoints between Float32 values are rounded to even, also for operands that
     # are exactly representable in Float64 but not in Float32.
-    s = periodic_schedule(Float32, 0.0f0, 0, 1 // (2^32 - 1))
-    @test periodic_tick_time(Float32, s, 2^32 - 1 + 256) === nextfloat(1.0f0)
+    s = periodic_schedule(Float32, 0.0f0, 0, 1 // (Int64(2)^32 - 1))
+    @test periodic_tick_time(Float32, s, Int64(2)^32 - 1 + 256) === nextfloat(1.0f0)
     # Representable ticks do not allocate.
     s = periodic_schedule(Float64, 0.0, 1 // 60, 1 // 30)
     f(s) = sum(k -> periodic_tick_time(Float64, s, k), 1:10_000)
-    f(s)
-    @test (@allocated f(s)) == 0
+    # measured inside a function, since a call from global scope boxes its result
+    allocated(s) = (f(s); @allocated f(s))
+    @test allocated(s) == 0
 end
