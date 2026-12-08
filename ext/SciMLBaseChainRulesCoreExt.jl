@@ -7,7 +7,7 @@ using SciMLBase: SciMLBase, AbstractODESolution, EnsembleSolution, NonlinearProb
 import ChainRulesCore
 import ChainRulesCore: NoTangent, AbstractZero, @non_differentiable, zero_tangent, rrule_via_ad
 using SymbolicIndexingInterface: SymbolicIndexingInterface, NotSymbolic, ArraySymbolic,
-    parameter_values, symbolic_type, variable_index
+    parameter_values, state_values, symbolic_type, variable_index
 using RecursiveArrayTools: AbstractVectorOfArray
 
 @non_differentiable SciMLBase.checkkwargs(kwargshandle)
@@ -412,6 +412,28 @@ function ChainRulesCore.rrule(
         return (_wrapper_cotangent(A, Δsol), map(a -> something(a, NoTangent()), Tuple(Δargs))...)
     end
     return y, pde_call_pullback
+end
+
+# Match arguments that fit the stored field types so AD can differentiate converting calls.
+function ChainRulesCore.rrule(
+        S::Type{SciMLBase.NonlinearSolution{T, N, U, R, P, A, O, B, ST, Tr, RC}},
+        u::U, resid::R, prob::P, alg::A, retcode::RC, original::O,
+        left::B, right::B, stats::ST, trace::Tr
+    ) where {T, N, U, R, P, A, O, B, ST, Tr, RC}
+    sol = S(u, resid, prob, alg, retcode, original, left, right, stats, trace)
+    function NonlinearSolutionAdjoint(ȳ)
+        ȳ = ChainRulesCore.unthunk(ȳ)
+        if ȳ isa Union{ChainRulesCore.Tangent, AbstractZero}
+            return (
+                NoTangent(), ȳ.u, ȳ.resid, ȳ.prob, ȳ.alg, NoTangent(),
+                ȳ.original, ȳ.left, ȳ.right, ȳ.stats, ȳ.trace,
+            )
+        end
+        # The indexing adjoint can carry state cotangents in a solution with primal metadata.
+        du = ȳ isa SciMLBase.AbstractNonlinearSolution ? state_values(ȳ) : ȳ
+        return (NoTangent(), du, ntuple(_ -> NoTangent(), 9)...)
+    end
+    return sol, NonlinearSolutionAdjoint
 end
 
 end

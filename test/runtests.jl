@@ -119,6 +119,9 @@ run_tests(;
         @time @safetestset "NonlinearProblem Zygote cotangents" begin
             include("nonlinearproblem_zygote.jl")
         end
+        @time @safetestset "Nonlinear solution autodiff" begin
+            include("nonlinear_solution_ad.jl")
+        end
         @time @safetestset "Enzyme inactive solver algorithms" begin
             include("enzyme_inactive_algorithm.jl")
         end
