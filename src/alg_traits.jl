@@ -568,28 +568,29 @@ supports_solve_rng(::AbstractSciMLProblem, alg) = false
 supports_solve_rng(prob, alg) = false  # fallback for non-problem types (e.g., Vector of problems)
 
 """
-    alg_benchmark_spec(::Type{T}) -> Union{Nothing, NamedTuple, Tuple}
-    alg_benchmark_spec(alg) -> Union{Nothing, NamedTuple, Tuple}
+    alg_spec(::Type{T}) -> Union{Nothing, NamedTuple, Tuple}
+    alg_spec(alg) -> Union{Nothing, NamedTuple, Tuple}
 
-Declarative benchmark specification trait for solver algorithm types across SciML
+Declarative metadata specification trait for solver algorithm types across SciML
 domains (`AbstractODEAlgorithm`, `AbstractNonlinearAlgorithm`,
-`AbstractOptimizationAlgorithm`, `AbstractLinearAlgorithm`, etc.).
+`AbstractOptimizationAlgorithm`, `AbstractLinearAlgorithm`, etc.). Downstream tooling can
+use `alg_spec` for solver discovery, auto-selection, tagging, benchmarking, UI/docs
+generation, and capability filtering without instantiating solvers.
 
 Solver packages define a method dispatching on `::Type{<:MyAlg}` so both type-level
-queries (`alg_benchmark_spec(MyAlg)`) and instance-level queries
-(`alg_benchmark_spec(MyAlg())`) work identically without instantiating the solver, and
-benchmarking tools can discover registered solvers via `methods(SciMLBase.alg_benchmark_spec)`.
-Wrapper packages (such as optimization wrappers around external solver types) may also
-define methods for foreign solver types.
+queries (`alg_spec(MyAlg)`) and instance-level queries (`alg_spec(MyAlg())`) work
+identically without instantiating the solver, and callers can enumerate registered
+solvers via `methods(SciMLBase.alg_spec)`. Wrapper packages (such as optimization wrappers
+around external solver types) may also define methods for foreign solver types.
 
-Return `nothing` when an algorithm does not advertise benchmark metadata, a `NamedTuple`
+Return `nothing` when an algorithm does not advertise declarative metadata, a `NamedTuple`
 describing a single canonical configuration, or a `Tuple{Vararg{NamedTuple}}` when one
-solver type exposes multiple standard benchmark configurations (for example, distinct
-linear solvers or step variants).
+solver type exposes multiple standard configurations (for example, distinct linear solvers
+or solver presets).
 
-Standard `NamedTuple` fields recognized by downstream benchmarking tooling (all optional
-except `id`, `domains`, and `coverage`):
-- `id::Symbol`: stable identifier for plan selection and exclusions.
+Standard `NamedTuple` fields recognized by downstream SciML tooling (optional per use case;
+typically `id`, `domains`, and `coverage` are present):
+- `id::Symbol`: stable identifier for solver selection, plans, and exclusions.
 - `name::String`: human-readable display label (defaults to `string(T)`).
 - `provider::Symbol`: provider bucket (e.g. `:ordinarydiffeq`, `:nonlinearsolve`, `:sundials`).
 - `families::Tuple{Vararg{Symbol}}`: method family tags (e.g. `(:explicit_rk,)`, `(:bdf, :multistep)`).
@@ -600,9 +601,9 @@ except `id`, `domains`, and `coverage`):
 - `kwargs::NamedTuple`: default keyword arguments forwarded to the solver constructor.
 - `constructor::Function`: optional zero-argument or `(ctx, ext) -> alg` factory overriding default `T(; kwargs...)` construction.
 - `capabilities::NamedTuple`: domain-specific capabilities such as `(; dense = true, static = true, autodiff = true)`.
-- `applicable`: optional predicate `ctx -> Bool` or `ctx -> (Bool, String)` filtering inapplicable contexts with an exclusion reason.
+- `applicable`: optional predicate `ctx -> Bool` or `ctx -> (Bool, String)` filtering inapplicable contexts with a reason.
 
 The default for unregistered types is `nothing`.
 """
-alg_benchmark_spec(::Type) = nothing
-alg_benchmark_spec(alg) = alg_benchmark_spec(typeof(alg))
+alg_spec(::Type) = nothing
+alg_spec(alg) = alg_spec(typeof(alg))

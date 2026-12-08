@@ -963,14 +963,14 @@ if isdefined(Base, :ispublic)
     end
 end
 
-struct BenchmarkSpecDummyAlg <: SciMLBase.AbstractODEAlgorithm end
-struct BenchmarkSpecParamAlg{T} <: SciMLBase.AbstractODEAlgorithm
+struct AlgSpecDummyAlg <: SciMLBase.AbstractODEAlgorithm end
+struct AlgSpecParamAlg{T} <: SciMLBase.AbstractODEAlgorithm
     param::T
 end
-BenchmarkSpecParamAlg(; param = 1) = BenchmarkSpecParamAlg(param)
-struct BenchmarkSpecUnregisteredAlg <: SciMLBase.AbstractODEAlgorithm end
+AlgSpecParamAlg(; param = 1) = AlgSpecParamAlg(param)
+struct AlgSpecUnregisteredAlg <: SciMLBase.AbstractODEAlgorithm end
 
-SciMLBase.alg_benchmark_spec(::Type{<:BenchmarkSpecDummyAlg}) = (
+SciMLBase.alg_spec(::Type{<:AlgSpecDummyAlg}) = (
     id = :dummy_alg,
     name = "DummyAlg",
     families = (:explicit_rk,),
@@ -979,7 +979,7 @@ SciMLBase.alg_benchmark_spec(::Type{<:BenchmarkSpecDummyAlg}) = (
     capabilities = (dense = true, static = false),
 )
 
-SciMLBase.alg_benchmark_spec(::Type{<:BenchmarkSpecParamAlg}) = (
+SciMLBase.alg_spec(::Type{<:AlgSpecParamAlg}) = (
     (
         id = :param_alg_a,
         families = (:bdf,),
@@ -996,22 +996,22 @@ SciMLBase.alg_benchmark_spec(::Type{<:BenchmarkSpecParamAlg}) = (
     ),
 )
 
-@testset "alg_benchmark_spec trait" begin
-    @test Base.ispublic(SciMLBase, :alg_benchmark_spec)
-    @test Base.Docs.hasdoc(SciMLBase, :alg_benchmark_spec)
-    @test SciMLBase.alg_benchmark_spec(BenchmarkSpecUnregisteredAlg) === nothing
-    @test SciMLBase.alg_benchmark_spec(BenchmarkSpecUnregisteredAlg()) === nothing
+@testset "alg_spec trait" begin
+    @test Base.ispublic(SciMLBase, :alg_spec)
+    @test Base.Docs.hasdoc(SciMLBase, :alg_spec)
+    @test SciMLBase.alg_spec(AlgSpecUnregisteredAlg) === nothing
+    @test SciMLBase.alg_spec(AlgSpecUnregisteredAlg()) === nothing
 
-    spec = SciMLBase.alg_benchmark_spec(BenchmarkSpecDummyAlg)
+    spec = SciMLBase.alg_spec(AlgSpecDummyAlg)
     @test spec isa NamedTuple
     @test spec.id === :dummy_alg
     @test spec.coverage === :core
-    @test SciMLBase.alg_benchmark_spec(BenchmarkSpecDummyAlg()) == spec
+    @test SciMLBase.alg_spec(AlgSpecDummyAlg()) == spec
 
-    mspec = SciMLBase.alg_benchmark_spec(BenchmarkSpecParamAlg)
+    mspec = SciMLBase.alg_spec(AlgSpecParamAlg)
     @test mspec isa Tuple
     @test length(mspec) == 2
-    @test SciMLBase.alg_benchmark_spec(BenchmarkSpecParamAlg()) == mspec
+    @test SciMLBase.alg_spec(AlgSpecParamAlg()) == mspec
 
-    @test length(methods(SciMLBase.alg_benchmark_spec)) >= 4
+    @test length(methods(SciMLBase.alg_spec)) >= 4
 end
