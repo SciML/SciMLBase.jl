@@ -23,6 +23,24 @@ using Mooncake: Mooncake
     end
 end
 
+@testset "Mooncake map widening matches the plain mappers" begin
+    inputs = (
+        Union{Missing, Float64}[1.0, missing, 2.0],
+        Real[1.0f0, 2.0, 3],
+        Any[1.5, Int64(2)^53 + 1, missing, nothing],
+    )
+    for mapper in (SciMLBase.responsible_map, SciMLBase.tmap), x in inputs
+        expected = mapper(identity, x)
+        y_dual, _ = Mooncake.rrule!!(
+            Mooncake.zero_fcodual(mapper), Mooncake.zero_fcodual(identity),
+            Mooncake.zero_fcodual(x)
+        )
+        actual = Mooncake.primal(y_dual)
+        @test typeof(actual) === typeof(expected) === typeof(map(identity, x))
+        @test all(actual[i] === x[i] for i in eachindex(x))
+    end
+end
+
 @testset "Mooncake map pullbacks" begin
     for mapper in (SciMLBase.responsible_map, SciMLBase.tmap)
         @testset "$(nameof(mapper))" begin

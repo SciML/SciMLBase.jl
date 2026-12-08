@@ -506,6 +506,17 @@ function solve_batch(
     return tighten_container_eltype(batch_data)
 end
 
+# Same widening as Base `map`/`collect`: `nothing` and `missing` stay as small
+# Union members instead of collapsing the join to `Any`.
+_map_nonnothingtype(::Type{T}) where {T} = T
+_map_nonnothingtype(::Type{Union{T, Nothing}}) where {T} = T
+_map_nonnothingtype(::Type{Nothing}) = Union{}
+_map_nonnothingtype(::Type{Any}) = Any
+_map_payloadtype(T) = nonmissingtype(_map_nonnothingtype(T))
+function _map_widen_eltype(T, S)
+    return Union{T, S, typejoin(_map_payloadtype(T), _map_payloadtype(S))}
+end
+
 function responsible_map(f, II...)
     return _responsible_map(f, II) do i
         f(ntuple(j -> II[j][i], Val(length(II)))...)
@@ -525,7 +536,7 @@ function _responsible_map(evaluate, f, II)
             @inbounds batch_data[i] = val
         else
             new_data = Vector{
-                Base.promote_typejoin(eltype(batch_data), typeof(val)),
+                _map_widen_eltype(eltype(batch_data), typeof(val)),
             }(
                 undef, n
             )
@@ -619,7 +630,7 @@ function tmap(f, args...)
     U = T
     for i in 1:n
         if isassigned(misfit, i)
-            U = Base.promote_typejoin(U, typeof(misfit[i]))
+            U = _map_widen_eltype(U, typeof(misfit[i]))
         end
     end
     out = Vector{U}(undef, n)

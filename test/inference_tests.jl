@@ -58,6 +58,17 @@ end
     @test sols[2].prob.u0 isa Matrix{Float64}
 end
 
+@testset "ensemble map widening keeps nothing and missing in a small Union" begin
+    x = Any[1.5, Int64(2)^53 + 1, missing, nothing]
+    for mapper in (responsible_map, tmap)
+        y = mapper(identity, x)
+        @test y isa Vector{Union{Missing, Nothing, Real}}
+        @test typeof(y) === typeof(map(identity, x))
+        @test length(y) == length(x)
+        @test all(y[i] === x[i] for i in eachindex(x))
+    end
+end
+
 @testset "tmap homogeneous return type is concrete" begin
     # EnsembleThreads solve goes through tmap; a runtime misfit branch widens
     # the inferred return to abstract Vector and makes solve infer as Any.
