@@ -51,3 +51,39 @@ end
         cond, aff!, 1; affect_neg! = aff_neg!
     )
 end
+
+@testset "sign_at_zero keyword and positional compatibility" begin
+    cond(u, t, integ) = u[1]
+    aff!(integ) = nothing
+    hook(u, t, integ) = 1
+    vcond(out, u, t, integ) = (out[1] = u[1])
+    vaff!(integ, events) = nothing
+    vhook(u, t, integ, idx) = -1
+
+    # Default: no hook
+    @test ContinuousCallback(cond, aff!).sign_at_zero === nothing
+    @test ContinuousCallback(cond, aff!, nothing).sign_at_zero === nothing
+    @test VectorContinuousCallback(vcond, vaff!, 1).sign_at_zero === nothing
+
+    # Keyword on all keyword constructors
+    @test ContinuousCallback(cond, aff!; sign_at_zero = hook).sign_at_zero === hook
+    @test ContinuousCallback(cond, aff!, nothing; sign_at_zero = hook).sign_at_zero === hook
+    @test VectorContinuousCallback(vcond, vaff!, 1; sign_at_zero = vhook).sign_at_zero === vhook
+
+    # The 13-argument positional form that downstream packages use still works
+    cb = ContinuousCallback(
+        cond, aff!, aff!, SciMLBase.INITIALIZE_DEFAULT, SciMLBase.FINALIZE_DEFAULT,
+        nothing, SciMLBase.LeftRootFind, 10, (true, true), 1, 1.0e-12, 0, 1 // 100
+    )
+    @test cb.sign_at_zero === nothing
+
+    # Rebuilding from all fields in order (what Accessors/ConstructionBase do) keeps the hook
+    cb = ContinuousCallback(cond, aff!; sign_at_zero = hook)
+    rebuilt = ContinuousCallback((getfield(cb, f) for f in fieldnames(typeof(cb)))...)
+    @test rebuilt.sign_at_zero === hook
+    @test typeof(rebuilt) == typeof(cb)
+    vcb = VectorContinuousCallback(vcond, vaff!, 1; sign_at_zero = vhook)
+    vrebuilt = VectorContinuousCallback((getfield(vcb, f) for f in fieldnames(typeof(vcb)))...)
+    @test vrebuilt.sign_at_zero === vhook
+    @test typeof(vrebuilt) == typeof(vcb)
+end
