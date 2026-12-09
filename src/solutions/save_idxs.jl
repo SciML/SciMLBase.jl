@@ -26,8 +26,9 @@ partial `save_idxs`.
 Concrete time-series solution types that store only a subset of symbolic states
 or time-series parameters should provide a `saved_subsystem` field or overload
 this function to return the corresponding [`SavedSubsystem`](@ref). Return
-`nothing` when the solution saved the full symbolic state, when the problem has
-no symbolic index provider, or when no symbolic subset metadata is required.
+`nothing` when the problem has no symbolic index provider or when no metadata
+is required, such as when all states and time-series parameters are saved in
+the original layout.
 
 Solution indexing code uses this hook to decide whether symbolic queries should
 be forwarded directly to `symbolic_container(sol)` or through
@@ -125,14 +126,14 @@ rejected. Observed variables (quantities computed from the full state via
 raise a dedicated `ArgumentError` pointing at workarounds and
 DifferentialEquations.jl#1036.
 
-The object is stored on solution types when `save_idxs` omits part of the
-symbolic state or time-series parameter set. It lets `sol[x]`, `state_values`,
+The object is stored on solution types when `save_idxs` omits or reorders
+symbolic states or omits time-series parameters. It lets `sol[x]`, `state_values`,
 and time-series parameter queries keep using the original symbols even though
 the solution arrays contain only the saved subset.
 
 The constructor returns `nothing` when no metadata is needed, including
 `saved_idxs === nothing`, unavailable symbolic metadata, or requests that save
-all state variables and all time-series parameters.
+all state variables in their original order and all time-series parameters.
 
 Solver-author contract:
 
@@ -145,8 +146,8 @@ Solver-author contract:
 """
 struct SavedSubsystem{V, T, M, I, P, Q, C}
     """
-    `Dict` mapping indexes of saved variables in the parent system to corresponding
-    indexes in the saved continuous timeseries.
+    Mapping from original state indexes to saved positions, or a vector of
+    original state indexes in saved order when an index is repeated.
     """
     state_map::V
     """
@@ -269,17 +270,16 @@ function SavedSubsystem(indp, pobj, saved_idxs::Union{AbstractArray, Tuple})
         end
     end
 
-    save_all_states = length(saved_state_idxs) == length(variable_symbols(indp))
+    states_in_original_order = length(saved_state_idxs) == length(variable_symbols(indp)) &&
+        all(i -> saved_state_idxs[i] == i, eachindex(saved_state_idxs))
     save_all_tsparams = num_ts_params == num_all_ts_params
-    if save_all_states && save_all_tsparams
-        # if we're saving everything
+    if states_in_original_order && save_all_tsparams
         return nothing
     end
-    if save_all_states
-        sort!(saved_state_idxs)
-        state_map = saved_state_idxs
+    state_map = if allunique(saved_state_idxs)
+        Dict(idx => i for (i, idx) in enumerate(saved_state_idxs))
     else
-        state_map = Dict(saved_state_idxs .=> collect(eachindex(saved_state_idxs)))
+        saved_state_idxs
     end
 
     if save_all_tsparams
@@ -350,6 +350,8 @@ function get_saved_state_idxs(ss::SavedSubsystem)
     return idxs
 end
 
+get_saved_state_idxs(ss::SavedSubsystem{<:AbstractVector}) = copy(ss.state_map)
+
 """
     $(TYPEDEF)
 
@@ -394,10 +396,12 @@ function SymbolicIndexingInterface.timeseries_parameter_index(
         sswf::SavedSubsystemWithFallback, sym
     )
     ss = sswf.saved_subsystem
-    ss.timeseries_params_map === nothing && return nothing
     if symbolic_type(sym) == NotSymbolic()
         sym isa ParameterTimeseriesIndex || return nothing
-        sym.timeseries_idx in ss.identity_partitions && return sym
+        if ss.identity_partitions !== nothing && sym.timeseries_idx in ss.identity_partitions
+            return sym
+        end
+        ss.timeseries_params_map === nothing && return nothing
         return get(ss.timeseries_params_map, sym, nothing)
     end
     v = timeseries_parameter_index(sswf.fallback, sym)
@@ -515,11 +519,8 @@ function get_save_idxs_and_saved_subsystem(prob, save_idxs)
             save_idxs = _save_idxs
         end
     else
-        # `SavedSubsystem` also returns `nothing` when the selection saves every
-        # state variable (and every time-series parameter), in which case
-        # symbolic `save_idxs` must still be translated to integer state indexes,
-        # preserving the requested order, so raw symbols never leak into integer
-        # indexing. Non-symbolic `save_idxs` (e.g. `Colon`) pass through untouched.
+        # Without metadata, symbolic selections still need translation to integer
+        # state indexes. Non-symbolic selections (e.g. `Colon`) pass through.
         save_idxs = translate_symbolic_save_idxs(prob, save_idxs)
     end
 
