@@ -209,7 +209,7 @@ end
         prob = ODEProblem(sys, [x => 1.0, y => 1.0, p => 0.5], (0.0, 5.0))
 
         @test SciMLBase.SavedSubsystem(sys, prob.p, nothing) === nothing
-        @test SciMLBase.SavedSubsystem(sys, prob.p, [x, y]) === nothing
+        @test SciMLBase.SavedSubsystem(sys, prob.p, variable_symbols(sys)) === nothing
         @test begin
             ss1 = SciMLBase.SavedSubsystem(sys, prob.p, [x])
             ss2 = SciMLBase.SavedSubsystem(sys, prob.p, [xidx])
@@ -289,7 +289,13 @@ end
             (0.0, 5.0)
         )
 
-        @test SciMLBase.SavedSubsystem(sys, prob.p, [x, y, q, r, s, u]) === nothing
+        states = variable_symbols(sys)
+        @test SciMLBase.SavedSubsystem(sys, prob.p, [states; q; r; s; u]) === nothing
+        ss = SciMLBase.SavedSubsystem(sys, prob.p, [reverse(states); q; r; s; u])
+        @test SciMLBase.get_saved_state_idxs(ss) == [2, 1]
+        sswf = SciMLBase.SavedSubsystemWithFallback(ss, sys)
+        @test timeseries_parameter_index(sswf, q) == qpidx
+        @test timeseries_parameter_index(sswf, r) == rpidx
 
         sol = solve(prob; save_idxs = [x, q, r])
         xvals = sol[x]
@@ -427,9 +433,7 @@ end
         yidx = variable_index(sys, y)
         zidx = variable_index(sys, z)
 
-        # `SavedSubsystem` returns `nothing` for a save-everything request, but
-        # `get_save_idxs_and_saved_subsystem` must still translate the symbols to
-        # integer state indexes preserving the requested order.
+        # Only selections in the original order can omit the subsystem metadata.
         for (si, expected) in (
                 ([:x, :y, :z], [xidx, yidx, zidx]),
                 ([:z, :y, :x], [zidx, yidx, xidx]),
@@ -439,7 +443,11 @@ end
             _idxs, _ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, si)
             @test _idxs == expected
             @test eltype(_idxs) == Int
-            @test _ss === nothing
+            if expected == [1, 2, 3]
+                @test _ss === nothing
+            else
+                @test SciMLBase.get_saved_state_idxs(_ss) == expected
+            end
         end
 
         full = solve(prob, Tsit5(); saveat = 0.1)
@@ -449,6 +457,8 @@ end
         # all states, permuted order must be preserved
         solr = solve(prob, Tsit5(); saveat = 0.1, save_idxs = [:z, :y, :x])
         @test solr.u[end] == [full[z][end], full[y][end], full[x][end]]
+        @test solr[x] == full[x]
+        @test solr[z] == full[z]
         # `Num` selection of all states
         soln = solve(prob, Tsit5(); saveat = 0.1, save_idxs = [x, y, z])
         @test soln.u[end] == [full[x][end], full[y][end], full[z][end]]
@@ -472,7 +482,11 @@ end
         _idxs, _ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, mixed)
         @test _idxs == [xidx, yidx, zidx]
         @test eltype(_idxs) == Int
-        @test _ss === nothing
+        if _idxs == [1, 2, 3]
+            @test _ss === nothing
+        else
+            @test SciMLBase.get_saved_state_idxs(_ss) == _idxs
+        end
         solm = solve(prob, Tsit5(); saveat = 0.1, save_idxs = mixed)
         @test solm.u[end] == [full[x][end], full[y][end], full[z][end]]
     end

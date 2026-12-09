@@ -459,3 +459,28 @@ end
     @test ss isa SciMLBase.SavedSubsystem
     @test SciMLBase.get_saved_state_idxs(ss) == [1]
 end
+
+@testset "Symbolic save_idxs preserve state order" begin
+    sys = SymbolCache([:x, :y, :z], [], :t)
+    f = ODEFunction((u, p, t) -> -u; sys)
+    prob = ODEProblem(f, [1.0, 2.0, 3.0], (0.0, 1.0))
+    u = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+    for (syms, expected) in (
+            ([:x, :y, :z], [1, 2, 3]),
+            ([:z, :y, :x], [3, 2, 1]),
+            ([:z, :x, :z], [3, 1, 3]),
+        )
+        idxs, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, syms)
+        @test idxs == expected
+        if expected == [1, 2, 3]
+            @test ss === nothing
+        else
+            @test SciMLBase.get_saved_state_idxs(ss) == expected
+        end
+        sol = SciMLBase.build_solution(
+            prob, :NoAlgorithm, [0.0, 1.0], [v[idxs] for v in u]; saved_subsystem = ss
+        )
+        @test sol[:x] == [1.0, 4.0]
+        @test sol[:z] == [3.0, 6.0]
+    end
+end
