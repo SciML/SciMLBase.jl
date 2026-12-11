@@ -132,18 +132,19 @@ Contains a single callback whose `condition` is a continuous function. The callb
   - `maybe_discontinuity = true`: Declares whether the condition time could have a discontinuity
     or the `affect!` could introduce a discontinuity. Defaults to `true`. This is only used if
     discontinuity detection is enabled in the controller (i.e. `discontinuity_handling = true`).
-  - `sign_at_zero = nothing`: A function `sign_at_zero(u, t, integrator)` that returns `1`, `-1`
-    or `0`. It gives the side of the surface the state is on when the sign of `condition`
-    cannot tell: when `condition` is exactly `0`, and at the start of the step after this
-    callback fired, if the condition is still within `abstol` of its value at the event (where
-    `repeat_nudge` would otherwise apply). A returned `-1` counts the state as below the
-    surface, so that a later move to positive is an upcrossing that calls `affect!`; a returned
-    `1` counts it as above, so that a later move to negative calls `affect_neg!`. If it returns
-    `1` or `-1` after an event, `repeat_nudge` is not used for that step. A returned `0`, or the
-    default `nothing`, keeps the default behaviour: an exact zero has no side, so a crossing
-    that starts from exactly `0` is not detected. After the `affect!`, the function must return
-    the side the state is on after the affect, or the event fires again at the same time. `u`
-    is the same value that `condition` receives (it respects `idxs`).
+  - `sign_at_zero = nothing`: A function `sign_at_zero(u, t, integrator)`, with the same
+    arguments as `condition`, that returns `1`, `-1` or `0`. It gives the side of the surface
+    the state is on when the sign of `condition` cannot tell: when `condition` is exactly `0`,
+    and at the start of the step after this callback fired, if the condition is still within
+    `abstol` of its value at the event (where `repeat_nudge` would otherwise apply). A
+    returned `-1` counts the state as below the surface, so that a later move to positive is
+    an upcrossing that calls `affect!`; a returned `1` counts it as above, so that a later
+    move to negative calls `affect_neg!`. If it returns `1` or `-1` after an event,
+    `repeat_nudge` is not used for that step. A returned `0`, or the default `nothing`, keeps
+    the default behaviour: an exact zero has no side, so a crossing that starts from exactly
+    `0` is not detected. After the `affect!`, the function must return the side the state is
+    on after the affect, or the event fires again at the same time. `u` is the same value that
+    `condition` receives (it respects `idxs`).
 
 !!! warning
 
@@ -295,10 +296,11 @@ for applying the appropriate effect for that event.
     which event occurred using `event_idx` i.e. gives you index `i` for which `out[i]` came out to be zero.
   - `len`: Number of callbacks chained. This is compulsory to be specified.
   - `sign_at_zero = nothing`: A function `sign_at_zero(u, t, integrator, event_index)` that
-    returns `1`, `-1` or `0` for the event `event_index`. It has the same meaning as in
-    [`ContinuousCallback`](@ref). A returned `-1` gives a `+1` entry in the event mask passed to
-    `affect!` if the condition then moves to positive, and a returned `1` gives a `-1` entry if
-    it moves to negative.
+    returns `1`, `-1` or `0` for the event `event_index`. Unlike `condition`, it is not in
+    place: it is called for one entry of `out` at a time, and returns the sign for that entry.
+    It has the same meaning as in [`ContinuousCallback`](@ref). A returned `-1` gives a `+1`
+    entry in the event mask passed to `affect!` if the condition then moves to positive, and a
+    returned `1` gives a `-1` entry if it moves to negative.
 
 Rest of the arguments have the same meaning as in [`ContinuousCallback`](@ref).
 
