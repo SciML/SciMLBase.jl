@@ -27,6 +27,7 @@ resplat(kwargs) = splatted(; kwargs...)
     @test kw isa Base.Pairs
     @test kw == pairs(nt)
     @test length(kw) == 2
+    @test axes(kw) == axes(pairs(nt))
     @test keys(kw) == (:abstol, :maxiters)
     @test keys(kw)[2] === :maxiters
     @test values(kw) === nt

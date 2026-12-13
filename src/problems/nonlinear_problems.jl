@@ -715,6 +715,7 @@ end
 struct StaticKwargNames{names} end
 
 Base.length(::StaticKwargNames{names}) where {names} = length(names)
+Base.axes(::StaticKwargNames{names}) where {names} = axes(names)
 Base.eltype(::Type{<:StaticKwargNames}) = Symbol
 function Base.iterate(::StaticKwargNames{names}, state...) where {names}
     return iterate(names, state...)
