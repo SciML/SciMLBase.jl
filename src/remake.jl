@@ -1554,8 +1554,12 @@ end
 function scc_update_subproblems(probs::Vector, newu0, newp, parameters_alias)
     offset = Ref(0)
     out = map(probs) do subprob
+        u0 = state_values(subprob)
+        if u0 === nothing
+            return parameters_alias === Val(true) ? remake(subprob; p = newp) : subprob
+        end
         # N should be inferred if `prob` and `subprob.u0` are type-stable.
-        N = length(state_values(subprob))
+        N = length(u0)
         _u0 = _scc_state_slice(newu0, offset[], Val(N))
         subprob = if parameters_alias === Val(true)
             remake(subprob; u0 = _u0, p = newp)
@@ -1612,7 +1616,10 @@ is the parameter object for `prob`. If `parameters_alias`, the same parameter ob
 used to `remake` the individual subproblems. Otherwise if `p !== missing`, this function will
 error and require that `probs` be specified. `probs` is the collection of subproblems. Even if
 `probs` is explicitly specified, the value of `u0` provided to `remake` will be used to
-override the values in `probs`. `sys` is the index provider for the full system.
+override the values in `probs`. Subproblems without an initial guess consume no entries of
+`u0`. If `parameters_alias`, they are remade with the new parameter object when `probs` is a
+`Vector` and returned unchanged when it is a `Tuple`. `sys` is the index provider for the full
+system.
 """
 function remake(
         prob::SCCNonlinearProblem; u0 = missing, p = missing, probs = missing,
