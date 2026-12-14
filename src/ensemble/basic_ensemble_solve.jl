@@ -508,10 +508,19 @@ end
 
 # Same widening as Base `map`/`collect`: `nothing` and `missing` stay as small
 # Union members instead of collapsing the join to `Any`.
-_map_nonnothingtype(::Type{T}) where {T} = T
-_map_nonnothingtype(::Type{Union{T, Nothing}}) where {T} = T
-_map_nonnothingtype(::Type{Nothing}) = Union{}
-_map_nonnothingtype(::Type{Any}) = Any
+function _map_nonnothingtype(::Type{T}) where {T}
+    if T === Nothing
+        return Union{}
+    elseif T isa Union
+        A = _map_nonnothingtype(T.a)
+        B = _map_nonnothingtype(T.b)
+        A === Union{} && return B
+        B === Union{} && return A
+        return Union{A, B}
+    else
+        return T
+    end
+end
 _map_payloadtype(T) = nonmissingtype(_map_nonnothingtype(T))
 function _map_widen_eltype(T, S)
     return Union{T, S, typejoin(_map_payloadtype(T), _map_payloadtype(S))}
