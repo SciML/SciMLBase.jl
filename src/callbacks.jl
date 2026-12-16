@@ -122,7 +122,8 @@ Contains a single callback whose `condition` is a continuous function. The callb
     and the new starting condition is less than the tolerance from its value at the root,
     then the next testing point will be nudged to avoid repeats. If the callback does not
     mutate the integrator in a way that affect the condition, this can be safely set to `0.0`.
-    `reltol` is deprecated.
+    With a `sign_at_zero` function, `abstol` is also the band around zero where that function
+    gives the side of the surface. `reltol` is deprecated.
   - `repeat_nudge = 1//100`: This is used to set the next testing point after a
     previously found zero. Defaults to `1//100`, which means after a callback, the next
     sign check will take place at `t + dt*1//100` instead of at `t` to avoid repeats.
@@ -134,16 +135,20 @@ Contains a single callback whose `condition` is a continuous function. The callb
     discontinuity detection is enabled in the controller (i.e. `discontinuity_handling = true`).
   - `sign_at_zero = nothing`: A function `sign_at_zero(u, t, integrator)`, with the same
     arguments as `condition`, that returns `1`, `-1` or `0`. It gives the side of the surface
-    the state is on when the sign of `condition` cannot tell: when `condition` is exactly `0`,
-    and at the start of the step after this callback fired, if the condition is still within
-    `abstol` of its value at the event (where `repeat_nudge` would otherwise apply). A
-    returned `-1` counts the state as below the surface, so that a later move to positive is
-    an upcrossing that calls `affect!`; a returned `1` counts it as above, so that a later
-    move to negative calls `affect_neg!`. If it returns `1` or `-1` after an event,
-    `repeat_nudge` is not used for that step. A returned `0`, or the default `nothing`, keeps
-    the default behaviour: an exact zero has no side, so a crossing that starts from exactly
-    `0` is not detected. After the `affect!`, the function must return the side the state is
-    on after the affect, or the event fires again at the same time. `u` is the same value that
+    the state is on when the sign of `condition` cannot tell: when `condition` is within
+    `abstol` of `0` at a point where event detection checks its sign (the start and end of a
+    step, and the interpolation points), and at the start of the step after this callback fired,
+    if the condition is still within `abstol` of its value at the event (where `repeat_nudge`
+    would otherwise apply). The root search does not use this band: it finds the time where
+    `condition` crosses zero, or leaves an exact zero. A returned `-1` counts the state as below
+    the surface, so that a later move to positive is an upcrossing that calls `affect!`; a
+    returned `1` counts it as above, so that a later move to negative calls `affect_neg!`. If it
+    returns `1` or `-1` after an event, `repeat_nudge` is not used for that step. A returned
+    `0`, or the default `nothing`, keeps the default behaviour: the plain sign of `condition`
+    applies, so an exact zero has no side, and a crossing that starts from exactly `0` is not
+    detected. Set `abstol` smaller than the smallest value of `condition` that must count as off
+    the surface. After the `affect!`, the function must return the side the state is on after
+    the affect, or the event fires again at the same time. `u` is the same value that
     `condition` receives (it respects `idxs`).
 
 !!! warning
