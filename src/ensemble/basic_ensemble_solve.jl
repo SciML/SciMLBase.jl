@@ -570,6 +570,13 @@ function solve_batch(
     return tighten_container_eltype(batch_data)
 end
 
+# A function barrier: before Julia 1.12 Enzyme cannot cache the data pointer of `batch_data`
+# when the store is inlined into the threaded loop and `f` returns a boxed value.
+@noinline function store_batch_result!(batch_data, x, i)
+    batch_data[i] = x
+    return nothing
+end
+
 function tmap(f, args...)
     batch_data = Vector{
         Core.Compiler.return_type(f, Tuple{typeof.(getindex.(args, 1))...}),
@@ -578,7 +585,7 @@ function tmap(f, args...)
         length(args[1])
     )
     Threads.@threads for i in 1:length(args[1])
-        batch_data[i] = f(getindex.(args, i)...)
+        store_batch_result!(batch_data, f(getindex.(args, i)...), i)
     end
     return batch_data
 end
