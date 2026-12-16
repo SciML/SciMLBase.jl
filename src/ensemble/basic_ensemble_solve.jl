@@ -571,7 +571,8 @@ function solve_batch(
 end
 
 # A function barrier: before Julia 1.12 Enzyme cannot cache the data pointer of `batch_data`
-# when the store is inlined into the threaded loop and `f` returns a boxed value.
+# when the store of a heap-allocated result, e.g. a `RODESolution`, is inlined into the
+# threaded loop.
 @noinline function store_batch_result!(batch_data, x, i)
     batch_data[i] = x
     return nothing
