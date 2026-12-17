@@ -580,7 +580,7 @@ abstract type AbstractAlgSpec end
 """
     ODEAlgSpec(; id, name = String(id), provider = nothing, families = (),
         domains = (:nonstiff,), coverage = :recommended, roles = (), tags = (),
-        dense = true, static = false, autodiff = nothing, mass_matrix = true,
+        dense = true, inplace = true, static = false, autodiff = nothing, mass_matrix = true,
         kwargs = NamedTuple(), constructor = nothing, applicable = nothing)
 
 Declarative metadata specification (`<: AbstractAlgSpec`) for ordinary differential
@@ -595,6 +595,7 @@ equation and DAE algorithms.
 - `roles::Tuple{Vararg{Symbol}}`: optional preset roles (`:recommended`, `:reference`).
 - `tags::Tuple{Vararg{Symbol}}`: extra metadata tags (e.g. `(:simd,)`, `(:external,)`).
 - `dense::Bool`: whether dense output / continuous interpolation is supported.
+- `inplace::Bool`: whether in-place `f!(du, u, p, t)` problems are supported.
 - `static::Bool`: whether out-of-place `StaticArrays` / immutable problems are supported.
 - `autodiff::Union{Nothing, Bool}`: Jacobian AD support (`nothing` lets consumers infer from struct fields).
 - `mass_matrix::Bool`: whether problems with nontrivial mass matrices are supported.
@@ -612,6 +613,7 @@ struct ODEAlgSpec{K, F, A} <: AbstractAlgSpec
     roles::Tuple{Vararg{Symbol}}
     tags::Tuple{Vararg{Symbol}}
     dense::Bool
+    inplace::Bool
     static::Bool
     autodiff::Union{Nothing, Bool}
     mass_matrix::Bool
@@ -630,6 +632,7 @@ function ODEAlgSpec(;
         roles = (),
         tags = (),
         dense::Bool = true,
+        inplace::Bool = true,
         static::Bool = false,
         autodiff::Union{Nothing, Bool} = nothing,
         mass_matrix::Bool = true,
@@ -652,6 +655,7 @@ function ODEAlgSpec(;
         Tuple{Vararg{Symbol}}(roles),
         Tuple{Vararg{Symbol}}(tags),
         dense,
+        inplace,
         static,
         autodiff,
         mass_matrix,

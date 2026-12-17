@@ -1008,12 +1008,16 @@ SciMLBase.alg_spec(::Type{<:AlgSpecParamAlg}) = (
 )
 
 @testset "alg_spec trait" begin
-    @test Base.ispublic(SciMLBase, :AbstractAlgSpec)
-    @test Base.ispublic(SciMLBase, :ODEAlgSpec)
-    @test Base.ispublic(SciMLBase, :alg_spec)
-    @test Base.Docs.hasdoc(SciMLBase, :AbstractAlgSpec)
-    @test Base.Docs.hasdoc(SciMLBase, :ODEAlgSpec)
-    @test Base.Docs.hasdoc(SciMLBase, :alg_spec)
+    if isdefined(Base, :ispublic)
+        @test Base.ispublic(SciMLBase, :AbstractAlgSpec)
+        @test Base.ispublic(SciMLBase, :ODEAlgSpec)
+        @test Base.ispublic(SciMLBase, :alg_spec)
+    end
+    if isdefined(Base.Docs, :hasdoc)
+        @test Base.Docs.hasdoc(SciMLBase, :AbstractAlgSpec)
+        @test Base.Docs.hasdoc(SciMLBase, :ODEAlgSpec)
+        @test Base.Docs.hasdoc(SciMLBase, :alg_spec)
+    end
 
     @test SciMLBase.alg_spec(AlgSpecUnregisteredAlg) === nothing
     @test SciMLBase.alg_spec(AlgSpecUnregisteredAlg()) === nothing
@@ -1026,6 +1030,7 @@ SciMLBase.alg_spec(::Type{<:AlgSpecParamAlg}) = (
     @test spec isa SciMLBase.ODEAlgSpec
     @test spec.id === :dummy_alg
     @test spec.coverage === :core
+    @test spec.inplace === true
     @test spec.mass_matrix === true
     @test SciMLBase.alg_spec(AlgSpecDummyAlg()) == spec
 
@@ -1067,8 +1072,8 @@ SciMLBase.alg_spec(::Type{<:AlgSpecDummyLinear}) = SciMLBase.LinearAlgSpec(
     for name in (
             :SDEAlgSpec, :NonlinearAlgSpec, :OptimizationAlgSpec, :LinearAlgSpec,
         )
-        @test Base.ispublic(SciMLBase, name)
-        @test Base.Docs.hasdoc(SciMLBase, name)
+        isdefined(Base, :ispublic) && @test Base.ispublic(SciMLBase, name)
+        isdefined(Base.Docs, :hasdoc) && @test Base.Docs.hasdoc(SciMLBase, name)
         @test getfield(SciMLBase, name) <: SciMLBase.AbstractAlgSpec
     end
 
