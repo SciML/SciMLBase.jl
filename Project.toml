@@ -1,6 +1,6 @@
 name = "SciMLBase"
 uuid = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
-version = "3.59.1"
+version = "3.60.0"
 authors = ["Chris Rackauckas <accounts@chrisrackauckas.com> and contributors"]
 
 [deps]
@@ -100,7 +100,7 @@ ConstructionBase = "1.5"
 DifferentiationInterface = "0.6, 0.7"
 Distributed = "1.10"
 Distributions = "0.25"
-DocStringExtensions = "0.9.5"
+DocStringExtensions = "0.9.5, 0.10"
 EnumX = "1"
 Enzyme = "0.13.100"
 FillArrays = "1"

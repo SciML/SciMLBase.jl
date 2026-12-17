@@ -33,6 +33,8 @@ end
     @test all(SciMLBase.successful_retcode, successful)
     @test all(!SciMLBase.successful_retcode(code) for code in unsuccessful)
     @test ReturnCode.Default in unsuccessful
+    @test ReturnCode.Singular in unsuccessful
+    @test !SciMLBase.successful_retcode(ReturnCode.Singular)
     @test ReturnCode.Stalled in unsuccessful
     @test SciMLBase.successful_retcode(ConvertibleRetcode(ReturnCode.Success))
     @test !SciMLBase.successful_retcode(ConvertibleRetcode(ReturnCode.MaxIters))
@@ -116,6 +118,23 @@ SymbolicIndexingInterface.get_parameter_timeseries_collection(
     SciMLBase.save_discretes!(sol, 1.0, [2.0], 1)
     @test discrete.t == [0.0, 1.0]
     @test discrete.u == [[1.0], [2.0]]
+end
+
+@testset "Holding a discrete without a saved value at the time is an error" begin
+    @test SciMLBase.hold_discrete([[1.0], [2.0]], [0.0, 0.5], 0.7).u == [[2.0]]
+    caught(f) =
+    try
+        f()
+        nothing
+    catch err
+        err
+    end
+    err = caught(() -> SciMLBase.hold_discrete(Vector{Float64}[], Float64[], 0.7))
+    @test err isa ErrorException
+    @test occursin("none of its values were saved", err.msg)
+    err = caught(() -> SciMLBase.hold_discrete([[1.0]], [0.5], 0.2))
+    @test err isa ErrorException
+    @test occursin("before initial save 0.5", err.msg)
 end
 
 @testset "ODESolution property replacement preserves state metadata" begin
