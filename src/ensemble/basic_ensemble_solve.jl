@@ -540,6 +540,14 @@ function responsible_map(f, II...)
     return _responsible_map_widen(batch_data, f, II)
 end
 
+function _responsible_map_typed!(batch_data::Vector, f, II::Tuple{Any})
+    I = II[1]
+    for i in 1:length(I)
+        batch_data[i] = f(I[i])
+    end
+    return batch_data
+end
+
 function _responsible_map_typed!(batch_data::Vector, f, II)
     for i in 1:length(II[1])
         batch_data[i] = f(ntuple(j -> II[j][i], Val(length(II)))...)
