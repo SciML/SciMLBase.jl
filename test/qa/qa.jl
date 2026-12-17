@@ -100,6 +100,17 @@ using Zygote
     end
 end
 
+# The extension type methods of `value`/`unitfulvalue` must not intercept `Union{}`
+# (e.g. `eltype(())`), and must strip nested wrappers.
+@testset "value/unitfulvalue with extensions loaded" begin
+    D = ForwardDiff.Dual{typeof(ForwardDiff.Tag(identity, Float64)), Float64, 1}
+    for f in (SciMLBase.value, SciMLBase.unitfulvalue)
+        @test f(eltype(())) === Union{}
+        @test f(Particles{D, 10}) === Float64
+        @test f(StaticParticles{D, 10}) === Float64
+    end
+end
+
 # SciMLBase's own non-public names, reached from SciMLBase's own extensions in `ext/`.
 # ExplicitImports decides "internal" by `Base.moduleroot`, and an extension module is
 # its own root, so every `ext/` file looks like a third party reaching into SciMLBase.
