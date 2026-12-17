@@ -229,3 +229,205 @@ end
         end
     end
 end
+
+@testset "Single and duplicated timepoints" begin
+    function allpaths(itp, tv, deriv, cont)
+        s = itp(tv, nothing, deriv, nothing, cont)
+        v = only(itp([tv], nothing, deriv, nothing, cont).u)
+        o = zeros(length(s))
+        itp(o, tv, nothing, deriv, nothing, cont)
+        ov = [zeros(length(s))]
+        itp(ov, [tv], nothing, deriv, nothing, cont)
+        @test s == v == o == only(ov)
+        return s
+    end
+    dense_interps(ts, us, dus) = (
+        SciMLBase.HermiteInterpolation(ts, us, dus),
+        SciMLBase.BasicInterpolation(ts, us, dus, true),
+    )
+
+    for itp in dense_interps([0.0], [[1.0]], [[-1.0]])
+        @test allpaths(itp, 0.0, Val{0}, :left) == [1.0]
+        @test allpaths(itp, 0.0, Val{1}, :left) == [-1.0]
+        @test allpaths(itp, 0.0, Val{1}, :right) == [-1.0]
+        @test_throws ErrorException itp(0.0, nothing, Val{2}, nothing, :left)
+        @test_throws ErrorException itp([0.0], nothing, Val{2}, nothing, :left)
+    end
+    @test_throws ErrorException SciMLBase.LinearInterpolation([0.0], [[1.0]])(
+        0.0, nothing, Val{1}, nothing, :left
+    )
+    @test_throws ErrorException SciMLBase.BasicInterpolation(
+        [0.0], [[1.0]], Vector{Float64}[], false
+    )([0.0], nothing, Val{1}, nothing, :left)
+    @test allpaths(SciMLBase.ConstantInterpolation([0.0], [[1.0]]), 0.0, Val{1}, :left) ==
+        [0.0]
+
+    for itp in dense_interps(
+            [0.0, 0.0, 1.0], [[1.0], [2.0], [2exp(-1)]], [[-1.0], [-2.0], [-2exp(-1)]]
+        )
+        @test allpaths(itp, 0.0, Val{0}, :left) == [1.0]
+        @test allpaths(itp, 0.0, Val{0}, :right) == [2.0]
+        @test allpaths(itp, 0.0, Val{1}, :left) == [-1.0]
+        @test allpaths(itp, 0.0, Val{1}, :right) == [-2.0]
+        @test_throws ErrorException itp(0.0, nothing, Val{2}, nothing, :left)
+    end
+    rev = SciMLBase.HermiteInterpolation(
+        [1.0, 1.0, 0.0], [[1.0], [2.0], [2exp(-1)]], [[-1.0], [-2.0], [-2exp(-1)]]
+    )
+    @test allpaths(rev, 1.0, Val{1}, :left) == [-1.0]
+    @test allpaths(rev, 1.0, Val{1}, :right) == [-2.0]
+    lin = SciMLBase.LinearInterpolation([0.0, 0.0, 1.0], [[1.0], [2.0], [3.0]])
+    @test allpaths(lin, 0.0, Val{1}, :right) == [1.0]
+    @test_throws ErrorException lin(0.0, nothing, Val{1}, nothing, :left)
+
+    for itp in dense_interps(
+            [0.0, 0.5, 0.5, 1.0], [[1.0], [0.6], [1.6], [1.0]], [[-1.0], [-0.6], [-1.6], [-1.0]]
+        )
+        @test allpaths(itp, 0.5, Val{0}, :left) == [0.6]
+        @test allpaths(itp, 0.5, Val{0}, :right) == [1.6]
+        @test allpaths(itp, 0.5, Val{1}, :left) ≈ [-0.6]
+        @test allpaths(itp, 0.5, Val{1}, :right) == [-1.6]
+    end
+    for itp in dense_interps(
+            [0.0, 0.5, 0.5, 0.5, 1.0], [[1.0], [0.6], [1.6], [2.6], [1.0]],
+            [[-1.0], [-0.6], [-1.6], [-2.6], [-1.0]]
+        )
+        @test allpaths(itp, 0.5, Val{0}, :right) == [2.6]
+        @test allpaths(itp, 0.5, Val{1}, :right) == [-2.6]
+    end
+    for itp in dense_interps([0.0, 1.0, 1.0], [[1.0], [0.4], [1.4]], [[-1.0], [-0.4], [-1.4]])
+        @test allpaths(itp, 1.0, Val{1}, :left) ≈ [-0.4]
+        @test allpaths(itp, 1.0, Val{1}, :right) == [-1.4]
+    end
+    for itp in dense_interps(
+            [0.0, 1.0, 1.0], [[0.0, 0.0], [1.0, 2.0], [3.0, 4.0]], [[1.0, 2.0], [1.0, 2.0], [3.0, 4.0]]
+        )
+        @test itp(nothing, 1.0, 1, Val{1}, nothing, :right) == 3.0
+        @test itp(nothing, 1.0, 1, Val{1}, nothing, :left) == 1.0
+    end
+
+    fwd = SciMLBase.LinearInterpolation([-1.0, -0.0], [[1.0], [2.0]])
+    @test allpaths(fwd, 0.0, Val{0}, :left) == [2.0]
+    @test allpaths(fwd, 0.0, Val{1}, :left) == [1.0]
+    bwd = SciMLBase.LinearInterpolation([1.0, 0.0], [[1.0], [2.0]])
+    @test allpaths(bwd, -0.0, Val{0}, :left) == [2.0]
+    @test allpaths(bwd, -0.0, Val{1}, :left) == [-1.0]
+end
+
+@testset "Hermite derivatives at saved interval boundaries" begin
+    hermite_types = (
+        SciMLBase.HermiteInterpolation,
+        (t, u, du) -> SciMLBase.BasicInterpolation(t, u, du, true),
+    )
+    for make_interp in hermite_types
+        scalar = make_interp([0.0, 1.0, 1.0], Float32[0, 1, 2], Float32[1, 1, 3])
+        @test (@inferred oop(scalar, 0.5, nothing, Val{1}, :left)) === 1.0
+        @test (@inferred oop(scalar, 1.0, nothing, Val{1}, :left)) === 1.0
+        @test (@inferred oop(scalar, 1.0, nothing, Val{1}, :right)) === 3.0
+    end
+
+    for make_interp in hermite_types, times in ([0.0, 1.0, 1.0], Float32[0, 1, 1])
+        states = [Float32[0, 0], Float32[1, 3], Float32[2, 4]]
+        left_slope = Float32[1, 3]
+        right_slope = Float32[3, 2]
+        slopes = [right_slope, left_slope, right_slope]
+        interp = make_interp(times, states, slopes)
+        left_interval = make_interp(times[1:2], states[1:2], slopes[1:2])
+        right_interval = make_interp(
+            [times[end], 2 * times[end]], [states[end], states[end] + right_slope],
+            [right_slope, right_slope]
+        )
+        for (side, interval, slope) in (
+                (:left, left_interval, left_slope), (:right, right_interval, right_slope),
+            )
+            expected = oop(interval, 1.0, nothing, Val{1}, side)
+            result = oop(interp, 1.0, nothing, Val{1}, side)
+            batch = only(oop(interp, [1.0], nothing, Val{1}, side).u)
+            @test result isa Vector{Float64}
+            @test result == batch == expected == slope
+            @test oop(interp, 1.0, 2, Val{1}, side) === expected[2]
+            @test interp(nothing, 1.0, 2, Val{1}, nothing, side) === expected[2]
+            slice = oop(interp, 1.0, [2, 1], Val{1}, side)
+            @test slice isa Vector{Float32}
+            @test slice == oop(interval, 1.0, [2, 1], Val{1}, side) == slope[[2, 1]]
+            unbuffered_slice = interp(nothing, 1.0, [2, 1], Val{1}, nothing, side)
+            @test unbuffered_slice isa Vector{Float64}
+            @test unbuffered_slice == interval(nothing, 1.0, [2, 1], Val{1}, nothing, side) ==
+                slope[[2, 1]]
+
+            out = zeros(Float32, 2)
+            interp(out, 1.0, nothing, Val{1}, nothing, side)
+            @test out == expected
+            result[1] = 9
+            @test slopes == [Float32[3, 2], Float32[1, 3], Float32[3, 2]]
+            batch[2] = 9
+            @test slopes == [Float32[3, 2], Float32[1, 3], Float32[3, 2]]
+            @test oop(interp, 1.0, nothing, Val{1}, side) == expected
+            @test oop(interp, 0.5, nothing, Val{1}, side) == [0.5, 3.25]
+        end
+    end
+
+    for make_interp in hermite_types
+        times = [0.0, 1.0, 1.0]
+        states = [[[0.0], [0.0]], [[1.0], [2.0]], [[2.0], [3.0]]]
+        slopes = [[[1.0], [2.0]], [[1.0], [2.0]], [[3.0], [4.0]]]
+        interp = make_interp(times, states, slopes)
+        expected = [[3.0], [4.0]]
+        for result in (
+                oop(interp, 1.0, nothing, Val{1}, :right),
+                only(oop(interp, [1.0], nothing, Val{1}, :right).u),
+                oop(interp, 1.0, [1, 2], Val{1}, :right),
+            )
+            @test result == expected
+            result[1][1] = 9
+            @test slopes[end] == expected
+            @test oop(interp, 1.0, nothing, Val{1}, :right) == expected
+        end
+        for idxs in (nothing, [1, 2]), batched in (false, true)
+            out = [[0.0], [0.0]]
+            interp(
+                batched ? [out] : out, batched ? [1.0] : 1.0, idxs, Val{1}, nothing, :right
+            )
+            @test out == expected
+            out[1][1] = 9
+            @test slopes[end] == expected
+        end
+    end
+end
+
+@testset "Hermite derivative batches of integer states" begin
+    for make_interp in (
+            SciMLBase.HermiteInterpolation,
+            (t, u, du) -> SciMLBase.BasicInterpolation(t, u, du, true),
+        )
+        for (state, slope) in ((1, 0.5), ([1, 2], [0.5, 1.5]))
+            interp = make_interp([0.0], [state], [slope])
+            @test oop(interp, 0.0, nothing, Val{1}, :left) == slope
+            @test only(oop(interp, [0.0], nothing, Val{1}, :left).u) == slope
+        end
+        interp = make_interp([0.0], [[1, 2]], [[0.5, 1.5]])
+        @test only(oop(interp, [0.0], 2, Val{1}, :left).u) === 1.5
+        @test only(oop(interp, [0.0], nothing, Val{0}, :left).u) isa Vector{Int}
+    end
+end
+
+@testset "Constant derivatives have one shape at nodes and on intervals" begin
+    for state in (5.0, [1.0 2.0; 3.0 4.0])
+        expected = zeros(length(state))
+        for (times, time, side) in (
+                ([0.0], 0.0, :left),
+                ([0.0, 1.0, 1.0], 1.0, :right),
+                ([0.0, 1.0, 1.0], 0.5, :left),
+            )
+            interp = SciMLBase.ConstantInterpolation(times, fill(state, length(times)))
+            result = oop(interp, time, nothing, Val{1}, side)
+            @test result isa Vector{Float64}
+            @test result == expected
+            @test interp(nothing, time, 1, Val{1}, nothing, side) == [0.0]
+
+            out = state isa Number ? fill(state) : copy(state)
+            interp(out, time, nothing, Val{1}, nothing, side)
+            @test all(iszero, out)
+        end
+    end
+end
