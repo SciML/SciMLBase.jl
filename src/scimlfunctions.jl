@@ -4420,9 +4420,7 @@ function DAEFunction{iip}(f; kwargs...) where {iip}
     return DAEFunction{iip, DEFAULT_SPECIALIZATION}(f; kwargs...)
 end
 DAEFunction{iip}(f::DAEFunction; kwargs...) where {iip} = f
-DAEFunction(f; kwargs...) = isinplace(f, 5) ?
-    DAEFunction{true, DEFAULT_SPECIALIZATION}(f; kwargs...) :
-    DAEFunction{false, DEFAULT_SPECIALIZATION}(f; kwargs...)
+DAEFunction(f; kwargs...) = DAEFunction{isinplace(f, 5), DEFAULT_SPECIALIZATION}(f; kwargs...)
 DAEFunction(f::DAEFunction; kwargs...) = f
 
 function DDEFunction{iip, specialize}(

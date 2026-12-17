@@ -527,19 +527,30 @@ function _map_widen_eltype(T, S)
 end
 
 function responsible_map(f, II...)
-    return _responsible_map(f, II) do i
-        f(ntuple(j -> II[j][i], Val(length(II)))...)
-    end
-end
-
-function _responsible_map(evaluate, f, II)
     n = length(II[1])
     T = Core.Compiler.return_type(
         f, Tuple{ntuple(i -> typeof(II[i][1]), Val(length(II)))...}
     )
     batch_data = Vector{T}(undef, n)
+    if Core.Compiler.return_type(
+            f, Tuple{ntuple(i -> eltype(II[i]), Val(length(II)))...}
+        ) <: T
+        return _responsible_map_typed!(batch_data, f, II)
+    end
+    return _responsible_map_widen(batch_data, f, II)
+end
+
+function _responsible_map_typed!(batch_data::Vector, f, II)
+    for i in 1:length(II[1])
+        batch_data[i] = f(ntuple(j -> II[j][i], Val(length(II)))...)
+    end
+    return batch_data
+end
+
+function _responsible_map_widen(batch_data, f, II)
+    n = length(II[1])
     for i in 1:n
-        val = evaluate(i)
+        val = f(ntuple(j -> II[j][i], Val(length(II)))...)
         # Widen when a later element does not fit (Base map/collect).
         if val isa eltype(batch_data)
             @inbounds batch_data[i] = val

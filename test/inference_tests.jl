@@ -69,11 +69,46 @@ end
     end
 end
 
-@testset "tmap homogeneous return type is concrete" begin
-    # EnsembleThreads solve goes through tmap; a runtime misfit branch widens
-    # the inferred return to abstract Vector and makes solve infer as Any.
+@testset "tmap and responsible_map homogeneous return type is concrete" begin
+    # EnsembleThreads/EnsembleSerial solve goes through tmap/responsible_map;
+    # a runtime misfit branch widens the inferred return to abstract Vector.
     h(i) = Float64(i)
     @test isconcretetype(only(Base.return_types(tmap, Tuple{typeof(h), UnitRange{Int}})))
+    @test isconcretetype(
+        only(Base.return_types(responsible_map, Tuple{typeof(h), UnitRange{Int}}))
+    )
+end
+
+struct SerialUnionAlg <: SciMLBase.AbstractODEAlgorithm end
+SciMLBase.solve(prob::ODEProblem, ::SerialUnionAlg; kwargs...) = prob.u0
+
+@testset "serial ensemble union output avoids per-trajectory boxing" begin
+    u0_prob = ODEProblem((u, p, t) -> u, 1.0, (0.0, 1.0))
+    ep = EnsembleProblem(
+        u0_prob; output_func = (u, ctx) -> (isodd(ctx.sim_id) ? ctx.sim_id : u, false)
+    )
+    run_serial_union(ep) = solve(ep, SerialUnionAlg(), EnsembleSerial(); trajectories = 1000)
+    serial_union_allocs(ep) = @allocations run_serial_union(ep)
+    serial_union_allocs(ep)
+    @test serial_union_allocs(ep) < 100
+
+    sim = solve(ep, SerialUnionAlg(), EnsembleSerial(); trajectories = 6)
+    @test sim.u isa Vector{Union{Int, Float64}}
+    @test sim.u == Union{Int, Float64}[1, 1.0, 3, 1.0, 5, 1.0]
+end
+
+@testset "ensemble map mixed-input fallback evaluates each element once" begin
+    for mapper in (responsible_map, tmap)
+        calls = zeros(Int, 3)
+        res = mapper(Any[1, 2.0, "a"]) do x
+            idx = x === 1 ? 1 : (x === 2.0 ? 2 : 3)
+            calls[idx] += 1
+            return x
+        end
+        @test calls == [1, 1, 1]
+        @test res isa Vector{Any}
+        @test res == Any[1, 2.0, "a"]
+    end
 end
 
 @testset "static array totallength" begin
