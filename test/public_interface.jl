@@ -1084,15 +1084,15 @@ SciMLBase.alg_spec(::Type{<:AlgSpecDummyLinear}) = SciMLBase.LinearAlgSpec(
 
     nl = SciMLBase.alg_spec(AlgSpecDummyNonlinear)
     @test nl isa SciMLBase.NonlinearAlgSpec
-    @test nl.nlls && nl.sparse_jac && !nl.static && nl.domains == (:nonlinear,)
+    @test nl.nlls && nl.sparse_jac && !nl.static && nl.inplace && !nl.bracketing && !nl.bounds && !nl.krylov && nl.domains == (:nonlinear,)
 
     opt = SciMLBase.alg_spec(AlgSpecDummyOptimization)
     @test opt isa SciMLBase.OptimizationAlgSpec
-    @test opt.global_opt && !opt.derivative_free && opt.domains == (:optimization,)
+    @test opt.global_opt && !opt.derivative_free && !opt.fixed_budget && opt.solve_kwargs == NamedTuple() && opt.domains == (:optimization,)
 
     lin = SciMLBase.alg_spec(AlgSpecDummyLinear)
     @test lin isa SciMLBase.LinearAlgSpec
-    @test lin.iterative && lin.gpu && !lin.spd_only && lin.domains == (:linear,)
+    @test lin.iterative && lin.gpu && !lin.spd_only && !lin.dense && !lin.rectangular && !lin.distributed && lin.domains == (:linear,)
 
     @test_throws ArgumentError SciMLBase.SDEAlgSpec(id = :bad, coverage = :nope)
     @test_throws ArgumentError SciMLBase.NonlinearAlgSpec(id = :bad, coverage = :nope)

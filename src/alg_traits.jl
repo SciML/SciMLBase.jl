@@ -730,17 +730,21 @@ end
 """
     NonlinearAlgSpec(; id, name = String(id), provider = nothing, families = (),
         domains = (:nonlinear,), coverage = :recommended, roles = (), tags = (),
-        nlls = false, sparse_jac = false, static = false, autodiff = nothing,
+        nlls = false, bracketing = false, bounds = false, inplace = true,
+        sparse_jac = false, krylov = false, static = false, autodiff = nothing,
         kwargs = NamedTuple(), constructor = nothing, applicable = nothing)
 
 Declarative metadata specification (`<: AbstractAlgSpec`) for nonlinear solvers
-(`AbstractNonlinearAlgorithm` and `AbstractIntervalNonlinearAlgorithm`).
+(`AbstractNonlinearAlgorithm`).
 
-- `domains`: e.g. `(:nonlinear,)`, `(:nlls,)`, `(:interval,)`.
-- `nlls::Bool`: supports nonlinear least squares problems.
-- `sparse_jac::Bool`: exploits sparse Jacobians.
-- `static::Bool`: supports out-of-place `StaticArrays` problems.
-- `autodiff::Union{Nothing, Bool}`: Jacobian AD support (`nothing` lets consumers infer it).
+- `nlls::Bool`: supports `NonlinearLeastSquaresProblem`.
+- `bracketing::Bool`: 1D bracketed interval rootfinder (`IntervalNonlinearProblem`).
+- `bounds::Bool`: natively supports box bounds (`lb`/`ub`).
+- `inplace::Bool`: supports in-place (`NonlinearProblem{true}`) residual functions.
+- `sparse_jac::Bool`: supports sparse Jacobians.
+- `krylov::Bool`: supports Jacobian-free / Krylov linear solvers.
+- `static::Bool`: supports `StaticArrays` out-of-place problems.
+- `autodiff::Union{Nothing, Bool}`: whether the solver accepts an `autodiff` keyword.
 """
 struct NonlinearAlgSpec{K, F, A} <: AbstractAlgSpec
     id::Symbol
@@ -752,7 +756,11 @@ struct NonlinearAlgSpec{K, F, A} <: AbstractAlgSpec
     roles::Tuple{Vararg{Symbol}}
     tags::Tuple{Vararg{Symbol}}
     nlls::Bool
+    bracketing::Bool
+    bounds::Bool
+    inplace::Bool
     sparse_jac::Bool
+    krylov::Bool
     static::Bool
     autodiff::Union{Nothing, Bool}
     kwargs::K
@@ -770,7 +778,11 @@ function NonlinearAlgSpec(;
         roles = (),
         tags = (),
         nlls::Bool = false,
+        bracketing::Bool = false,
+        bounds::Bool = false,
+        inplace::Bool = true,
         sparse_jac::Bool = false,
+        krylov::Bool = false,
         static::Bool = false,
         autodiff::Union{Nothing, Bool} = nothing,
         kwargs = NamedTuple(),
@@ -780,7 +792,8 @@ function NonlinearAlgSpec(;
     return NonlinearAlgSpec(
         id, String(name), provider, _spec_symbols(families), _spec_symbols(domains),
         _check_spec_coverage(coverage), _spec_symbols(roles), _spec_symbols(tags),
-        nlls, sparse_jac, static, autodiff, kwargs, constructor, applicable,
+        nlls, bracketing, bounds, inplace, sparse_jac, krylov, static, autodiff,
+        kwargs, constructor, applicable,
     )
 end
 
@@ -788,20 +801,24 @@ end
     OptimizationAlgSpec(; id, name = String(id), provider = nothing, families = (),
         domains = (:optimization,), coverage = :recommended, roles = (), tags = (),
         global_opt = false, derivative_free = false, stochastic = false,
-        kwargs = NamedTuple(), constructor = nothing, applicable = nothing)
+        fixed_budget = false, kwargs = NamedTuple(), solve_kwargs = NamedTuple(),
+        constructor = nothing, applicable = nothing)
 
-Declarative metadata specification (`<: AbstractAlgSpec`) for optimization solvers
-(`AbstractOptimizationAlgorithm`).
+Declarative metadata specification (`<: AbstractAlgSpec`) for optimization solvers.
 
-- `global_opt::Bool`: targets global rather than local optima.
-- `derivative_free::Bool`: does not need gradients.
-- `stochastic::Bool`: uses randomness internally.
+- `global_opt::Bool`: global (rather than local) optimizer.
+- `derivative_free::Bool`: zeroth-order / derivative-free method.
+- `stochastic::Bool`: stochastic / population-based optimizer.
+- `fixed_budget::Bool`: runs to a fixed iteration budget (`maxiters`) rather than
+  stopping on a convergence criterion (e.g. `Optimisers.Adam`, `SimulatedAnnealing`).
+- `solve_kwargs`: default keyword arguments to pass to `solve(prob, alg; solve_kwargs...)`
+  when required for standard operation (e.g. NLopt stopping tolerance or local sub-method).
 
-Bounds, constraints, and derivative requirements are already captured by the existing
-`allowsbounds`, `requiresbounds`, `allowsconstraints`, `requiresgradient`, and
-`requireshessian` traits and are not duplicated here.
+Bounds, constraint, and derivative requirements are already captured by the existing
+`allowsbounds`, `requiresbounds`, `allowsconstraints`, `requiresconstraints`,
+`requiresgradient`, and `requireshessian` traits and are not duplicated here.
 """
-struct OptimizationAlgSpec{K, F, A} <: AbstractAlgSpec
+struct OptimizationAlgSpec{K, S, F, A} <: AbstractAlgSpec
     id::Symbol
     name::String
     provider::Union{Nothing, Symbol}
@@ -813,7 +830,9 @@ struct OptimizationAlgSpec{K, F, A} <: AbstractAlgSpec
     global_opt::Bool
     derivative_free::Bool
     stochastic::Bool
+    fixed_budget::Bool
     kwargs::K
+    solve_kwargs::S
     constructor::F
     applicable::A
 end
@@ -830,30 +849,37 @@ function OptimizationAlgSpec(;
         global_opt::Bool = false,
         derivative_free::Bool = false,
         stochastic::Bool = false,
+        fixed_budget::Bool = false,
         kwargs = NamedTuple(),
+        solve_kwargs = NamedTuple(),
         constructor = nothing,
         applicable = nothing,
     )
     return OptimizationAlgSpec(
         id, String(name), provider, _spec_symbols(families), _spec_symbols(domains),
         _check_spec_coverage(coverage), _spec_symbols(roles), _spec_symbols(tags),
-        global_opt, derivative_free, stochastic, kwargs, constructor, applicable,
+        global_opt, derivative_free, stochastic, fixed_budget, kwargs, solve_kwargs,
+        constructor, applicable,
     )
 end
 
 """
     LinearAlgSpec(; id, name = String(id), provider = nothing, families = (),
         domains = (:linear,), coverage = :recommended, roles = (), tags = (),
-        sparse = false, iterative = false, spd_only = false, gpu = false,
+        dense = false, sparse = false, iterative = false, spd_only = false,
+        rectangular = false, gpu = false, distributed = false,
         kwargs = NamedTuple(), constructor = nothing, applicable = nothing)
 
 Declarative metadata specification (`<: AbstractAlgSpec`) for linear solvers
 (`AbstractLinearAlgorithm`).
 
+- `dense::Bool`: supports dense `AbstractMatrix` inputs.
 - `sparse::Bool`: exploits sparse matrices.
 - `iterative::Bool`: Krylov / matrix-free iterative method.
 - `spd_only::Bool`: requires symmetric positive definite matrices.
-- `gpu::Bool`: supports GPU arrays.
+- `rectangular::Bool`: supports rectangular (non-square) least-squares systems.
+- `gpu::Bool`: supports GPU execution (native GPU arrays or GPU offload).
+- `distributed::Bool`: supports MPI / distributed linear systems.
 """
 struct LinearAlgSpec{K, F, A} <: AbstractAlgSpec
     id::Symbol
@@ -864,10 +890,13 @@ struct LinearAlgSpec{K, F, A} <: AbstractAlgSpec
     coverage::Symbol
     roles::Tuple{Vararg{Symbol}}
     tags::Tuple{Vararg{Symbol}}
+    dense::Bool
     sparse::Bool
     iterative::Bool
     spd_only::Bool
+    rectangular::Bool
     gpu::Bool
+    distributed::Bool
     kwargs::K
     constructor::F
     applicable::A
@@ -882,10 +911,13 @@ function LinearAlgSpec(;
         coverage::Symbol = :recommended,
         roles = (),
         tags = (),
+        dense::Bool = false,
         sparse::Bool = false,
         iterative::Bool = false,
         spd_only::Bool = false,
+        rectangular::Bool = false,
         gpu::Bool = false,
+        distributed::Bool = false,
         kwargs = NamedTuple(),
         constructor = nothing,
         applicable = nothing,
@@ -893,10 +925,10 @@ function LinearAlgSpec(;
     return LinearAlgSpec(
         id, String(name), provider, _spec_symbols(families), _spec_symbols(domains),
         _check_spec_coverage(coverage), _spec_symbols(roles), _spec_symbols(tags),
-        sparse, iterative, spd_only, gpu, kwargs, constructor, applicable,
+        dense, sparse, iterative, spd_only, rectangular, gpu, distributed,
+        kwargs, constructor, applicable,
     )
 end
-
 
 """
     alg_spec(::Type{T}) -> Union{Nothing, AbstractAlgSpec, Tuple}
