@@ -723,8 +723,9 @@ ODE-specific fields:
 - `static::Bool`: supports `StaticArrays` out-of-place variants.
 - `autodiff::Union{Nothing, Bool}`: `true` if the solver accepts `autodiff` (e.g. implicit/stiff),
   `false` if not, or `nothing` if unspecified.
-- `mass_matrix::Bool`: `true` if the solver supports mass matrices, `false` if not,
-  or `nothing` if unspecified (inferred downstream).
+- `mass_matrix::Union{Nothing, Bool}`: `true` if the solver supports mass matrices,
+  `false` if not, or `nothing` if unspecified (inferred downstream; filter for declared
+  support with `spec.mass_matrix === true`).
 """
 struct ODEAlgSpec <: AbstractAlgSpec
     id::Symbol

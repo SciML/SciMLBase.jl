@@ -1228,6 +1228,7 @@ SciMLBase.alg_spec(
     @test mm_false.mass_matrix === false
     retained = filter(s -> s.mass_matrix === true, [mm_omitted, mm_nothing, mm_true, mm_false])
     @test [s.id for s in retained] == [:mm_true]
+    @test occursin("mass_matrix::Union{Nothing, Bool}", string(@doc SciMLBase.ODEAlgSpec))
 
     # 4. propertynames deduplicates extra keys that collide with schema fields
     s_col = SciMLBase.ODEAlgSpec(
