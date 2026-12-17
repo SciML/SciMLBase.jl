@@ -1099,3 +1099,80 @@ SciMLBase.alg_spec(::Type{<:AlgSpecDummyLinear}) = SciMLBase.LinearAlgSpec(
     @test_throws ArgumentError SciMLBase.OptimizationAlgSpec(id = :bad, coverage = :nope)
     @test_throws ArgumentError SciMLBase.LinearAlgSpec(id = :bad, coverage = :nope)
 end
+
+struct _DepTestAlgSpec <: SciMLBase.AbstractAlgSpec
+    id::Symbol
+    new_flag::Bool
+    extra::NamedTuple
+    function _DepTestAlgSpec(
+            ::SciMLBase._AlgSpecInternal, id::Symbol, new_flag::Bool, extra::NamedTuple,
+        )
+        return new(id, new_flag, extra)
+    end
+end
+
+SciMLBase._spec_kwarg_deprecations(::Type{_DepTestAlgSpec}) = (
+    old_flag = (;
+        target = :new_flag,
+        transform = x -> !Bool(x),
+        message = "`old_flag` is deprecated; use `new_flag`.",
+    ),
+    retired_opt = (;
+        target = nothing,
+        transform = identity,
+        message = "`retired_opt` is deprecated and ignored.",
+    ),
+)
+
+SciMLBase._spec_field_deprecations(::Type{_DepTestAlgSpec}) = (
+    old_flag = (;
+        getter = s -> !getfield(s, :new_flag),
+        message = "Property `old_flag` is deprecated; use `new_flag`.",
+    ),
+)
+
+function _build_dep_test_spec(;
+        id::Symbol, new_flag::Bool = false, extra::NamedTuple = NamedTuple(),
+    )
+    return _DepTestAlgSpec(SciMLBase._AlgSpecInternal(), id, new_flag, extra)
+end
+
+function _DepTestAlgSpec(; kwargs...)
+    resolved = SciMLBase._resolve_spec_kwargs(
+        _DepTestAlgSpec, fieldnames(_DepTestAlgSpec), kwargs,
+    )
+    return _build_dep_test_spec(; resolved...)
+end
+
+@testset "AlgSpec keyword-only constructors, extra metadata, and deprecation hooks" begin
+    # All built-in spec structs are concrete (non-parametric) and keyword-only
+    for T in (
+            SciMLBase.ODEAlgSpec, SciMLBase.SDEAlgSpec, SciMLBase.NonlinearAlgSpec,
+            SciMLBase.OptimizationAlgSpec, SciMLBase.LinearAlgSpec,
+        )
+        @test isconcretetype(T)
+        @test_throws MethodError T(:pos_only)
+        @test_throws ArgumentError T(id = :bad_kw, unknown_typo_kw = true)
+    end
+
+    # `extra` escape hatch works for experimental metadata and forwards via getproperty
+    s_extra = SciMLBase.ODEAlgSpec(id = :with_extra, extra = (; experimental = 42))
+    @test s_extra.extra == (; experimental = 42)
+    @test s_extra.experimental === 42
+    @test :experimental in propertynames(s_extra)
+    @test s_extra == SciMLBase.ODEAlgSpec(id = :with_extra, extra = (; experimental = 42))
+
+    # Deprecation hooks: renamed kwarg, retired kwarg, explicit canonical precedence, and property getter
+    s_renamed = @test_deprecated _DepTestAlgSpec(id = :d1, old_flag = false)
+    @test s_renamed.new_flag === true
+    @test (@test_deprecated s_renamed.old_flag) === false
+
+    s_retired = @test_deprecated _DepTestAlgSpec(id = :d2, retired_opt = 99)
+    @test s_retired.new_flag === false
+
+    # Explicit new_flag takes precedence over deprecated old_flag
+    s_both = @test_deprecated _DepTestAlgSpec(id = :d3, old_flag = false, new_flag = false)
+    @test s_both.new_flag === false
+
+    @test_throws ArgumentError _DepTestAlgSpec(id = :d4, totally_unknown = 1)
+end
