@@ -138,6 +138,7 @@ SciMLBase.ReturnCode.FloatingPointLimit
 SciMLBase.ReturnCode.InternalLineSearchFailed
 SciMLBase.ReturnCode.InternalLinearSolveFailed
 SciMLBase.ReturnCode.APosterioriSafetyFailure
+SciMLBase.ReturnCode.Singular
 SciMLBase.ReturnCode.ShrinkThresholdExceeded
 SciMLBase.ReturnCode.Stalled
 SciMLBase.ReturnCode.StalledSuccess
