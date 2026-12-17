@@ -1031,7 +1031,7 @@ SciMLBase.alg_spec(::Type{<:AlgSpecParamAlg}) = (
     @test spec.id === :dummy_alg
     @test spec.coverage === :core
     @test spec.inplace === true
-    @test spec.mass_matrix === true
+    @test spec.mass_matrix === nothing
     @test SciMLBase.alg_spec(AlgSpecDummyAlg()) == spec
 
     prob_spec = SciMLBase.alg_spec(AlgSpecDummyProblem(), AlgSpecDummyAlg())
@@ -1175,4 +1175,68 @@ end
     @test s_both.new_flag === false
 
     @test_throws ArgumentError _DepTestAlgSpec(id = :d4, totally_unknown = 1)
+end
+
+struct _ParamProbeAlg{T} <: SciMLBase.AbstractODEAlgorithm end
+SciMLBase.alg_spec(::Type{<:_ParamProbeAlg}) = SciMLBase.ODEAlgSpec(id = :param_probe)
+SciMLBase.alg_spec(
+    ::Type{<:SciMLBase.ODEProblem{<:Any, <:Any, <:Any, <:Any, <:SciMLBase.SplitFunction}},
+    ::Type{<:_ParamProbeAlg},
+) = SciMLBase.ODEAlgSpec(id = :param_probe_split, families = (:imex,))
+
+@testset "AlgSpec review regressions: dispatch, equality/hash, mass_matrix, propertynames" begin
+    # 1. Problem-instance + Algorithm-Type dispatch (concrete and unparameterized parametric)
+    f_ode(u, p, t) = -u
+    ode_prob = SciMLBase.ODEProblem(f_ode, 1.0, (0.0, 1.0))
+    split_prob = SciMLBase.SplitODEProblem(f_ode, f_ode, 1.0, (0.0, 1.0))
+
+    @test SciMLBase.alg_spec(ode_prob, AlgSpecDummyAlg).id === :dummy_alg
+    @test SciMLBase.alg_spec(ode_prob, _ParamProbeAlg).id === :param_probe
+    @test SciMLBase.alg_spec(ode_prob, _ParamProbeAlg{Int}).id === :param_probe
+    @test SciMLBase.alg_spec(split_prob, _ParamProbeAlg).id === :param_probe_split
+    @test SciMLBase.alg_spec(split_prob, _ParamProbeAlg{Int}).id === :param_probe_split
+    @test SciMLBase.alg_spec(split_prob, _ParamProbeAlg{Int}()).id === :param_probe_split
+
+    # 2. Consistent ==, isequal, hash for vector-valued metadata and missing values
+    s1 = SciMLBase.ODEAlgSpec(id = :eq_test, extra = (; weights = [1, 2, 3]))
+    s2 = SciMLBase.ODEAlgSpec(id = :eq_test, extra = (; weights = [1, 2, 3]))
+    @test s1 == s2
+    @test isequal(s1, s2)
+    @test hash(s1) == hash(s2)
+    @test length(Set([s1, s2])) == 1
+    @test Dict(s1 => :found)[s2] === :found
+
+    m1 = SciMLBase.OptimizationAlgSpec(
+        id = :miss_test, solve_kwargs = (; maxiters = missing), extra = (; version = missing),
+    )
+    m2 = SciMLBase.OptimizationAlgSpec(
+        id = :miss_test, solve_kwargs = (; maxiters = missing), extra = (; version = missing),
+    )
+    @test (m1 == m2) === missing
+    @test isequal(m1, m2)
+    @test hash(m1) == hash(m2)
+    @test length(Set([m1, m2])) == 1
+
+    # 3. ODEAlgSpec.mass_matrix: omitted/nothing/true/false and strict === true filtering
+    mm_omitted = SciMLBase.ODEAlgSpec(id = :mm_omitted)
+    mm_nothing = SciMLBase.ODEAlgSpec(id = :mm_nothing, mass_matrix = nothing)
+    mm_true = SciMLBase.ODEAlgSpec(id = :mm_true, mass_matrix = true)
+    mm_false = SciMLBase.ODEAlgSpec(id = :mm_false, mass_matrix = false)
+    @test mm_omitted.mass_matrix === nothing
+    @test mm_nothing.mass_matrix === nothing
+    @test mm_true.mass_matrix === true
+    @test mm_false.mass_matrix === false
+    retained = filter(s -> s.mass_matrix === true, [mm_omitted, mm_nothing, mm_true, mm_false])
+    @test [s.id for s in retained] == [:mm_true]
+
+    # 4. propertynames deduplicates extra keys that collide with schema fields
+    s_col = SciMLBase.ODEAlgSpec(
+        id = :schema_id, extra = (; id = :extra_id, extra = :nested, novel = 7),
+    )
+    pnames = propertynames(s_col)
+    @test length(pnames) == length(unique(pnames))
+    @test :novel in pnames
+    @test s_col.id === :schema_id
+    @test s_col.extra.id === :extra_id
+    @test s_col.novel === 7
 end

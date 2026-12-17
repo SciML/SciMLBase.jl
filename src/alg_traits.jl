@@ -669,21 +669,32 @@ end
 function Base.propertynames(spec::AbstractAlgSpec, private::Bool = false)
     fnames = fieldnames(typeof(spec))
     extra = getfield(spec, :extra)
-    return isempty(extra) ? fnames : (fnames..., keys(extra)...)
+    isempty(extra) && return fnames
+    extra_only = Tuple(k for k in keys(extra) if !(k in fnames))
+    return isempty(extra_only) ? fnames : (fnames..., extra_only...)
+end
+
+function _spec_field_tuple(a::T) where {T <: AbstractAlgSpec}
+    return ntuple(i -> getfield(a, i), Val(fieldcount(T)))
 end
 
 function Base.:(==)(a::T, b::T) where {T <: AbstractAlgSpec}
-    for f in fieldnames(T)
-        getfield(a, f) == getfield(b, f) || return false
-    end
-    return true
+    return _spec_field_tuple(a) == _spec_field_tuple(b)
+end
+
+function Base.isequal(a::T, b::T) where {T <: AbstractAlgSpec}
+    return isequal(_spec_field_tuple(a), _spec_field_tuple(b))
+end
+
+function Base.hash(a::T, h::UInt) where {T <: AbstractAlgSpec}
+    return hash(_spec_field_tuple(a), hash(T, h))
 end
 
 """
     ODEAlgSpec(; id, name = String(id), provider = nothing, families = (),
         domains = (:nonstiff,), coverage = :recommended, roles = (), tags = (),
         dense = true, inplace = true, static = false, autodiff = nothing,
-        mass_matrix = true, kwargs = NamedTuple(), constructor = nothing,
+        mass_matrix = nothing, kwargs = NamedTuple(), constructor = nothing,
         applicable = nothing, extra = NamedTuple())
 
 Declarative metadata specification (`<: AbstractAlgSpec`) for ODE solver algorithms
@@ -704,7 +715,7 @@ Common fields shared across `AbstractAlgSpec` subtypes:
 - `constructor`: optional zero-argument factory `() -> alg` when default `T(; kwargs...)`
   is insufficient (e.g. `ARKODE(Sundials.Explicit(); ...)` or `SDC(sweeper = ...)`).
 - `applicable`: optional predicate for runtime/problem applicability checks.
-- `extra::NamedTuple`: optional non-schema metadata accessible via `spec.extra` or `spec.<key>`.
+- `extra::NamedTuple`: optional non-schema metadata accessible via `spec.extra` or `spec.<key>` (declared schema fields take precedence on collision; colliding values remain accessible through `spec.extra.<key>`).
 
 ODE-specific fields:
 - `dense::Bool`: supports continuous/dense interpolation.
@@ -728,7 +739,7 @@ struct ODEAlgSpec <: AbstractAlgSpec
     inplace::Bool
     static::Bool
     autodiff::Union{Nothing, Bool}
-    mass_matrix::Bool
+    mass_matrix::Union{Nothing, Bool}
     kwargs::NamedTuple
     constructor::Any
     applicable::Any
@@ -740,7 +751,7 @@ struct ODEAlgSpec <: AbstractAlgSpec
             domains::Tuple{Vararg{Symbol}}, coverage::Symbol,
             roles::Tuple{Vararg{Symbol}}, tags::Tuple{Vararg{Symbol}},
             dense::Bool, inplace::Bool, static::Bool,
-            autodiff::Union{Nothing, Bool}, mass_matrix::Bool,
+            autodiff::Union{Nothing, Bool}, mass_matrix::Union{Nothing, Bool},
             kwargs::NamedTuple, constructor, applicable, extra::NamedTuple,
         )
         return new(
@@ -766,7 +777,7 @@ function _build_ode_alg_spec(;
         inplace::Bool = true,
         static::Bool = false,
         autodiff::Union{Nothing, Bool} = nothing,
-        mass_matrix::Bool = true,
+        mass_matrix::Union{Nothing, Bool} = nothing,
         kwargs::NamedTuple = NamedTuple(),
         constructor = nothing,
         applicable = nothing,
@@ -1158,6 +1169,7 @@ end
     alg_spec(::Type{T}) -> Union{Nothing, AbstractAlgSpec, Tuple}
     alg_spec(alg) -> Union{Nothing, AbstractAlgSpec, Tuple}
     alg_spec(::Type{<:AbstractSciMLProblem}, ::Type{T}) -> Union{Nothing, AbstractAlgSpec, Tuple}
+    alg_spec(prob::AbstractSciMLProblem, ::Type{T}) -> Union{Nothing, AbstractAlgSpec, Tuple}
     alg_spec(prob::AbstractSciMLProblem, alg) -> Union{Nothing, AbstractAlgSpec, Tuple}
 
 Declarative metadata specification trait for solver algorithm types across SciML
@@ -1169,10 +1181,12 @@ generation, and capability filtering without instantiating solvers.
 Solver packages define a primary method dispatching on `::Type{<:MyAlg}` returning a
 domain-specific `<: AbstractAlgSpec` struct (such as [`ODEAlgSpec`](@ref)) or a tuple of
 specs when one solver exposes multiple standard configurations. When a solver behaves
-differently for specific problem types (e.g., `SplitODEProblem` or
-`NonlinearLeastSquaresProblem`), packages may also specialize
+differently for specific problem types (e.g., `NonlinearLeastSquaresProblem`, or an
+`ODEProblem` whose function parameter is a `SplitFunction` such as
+`ODEProblem{<:Any, <:Any, <:Any, <:Any, <:SplitFunction}`, since `SplitODEProblem(...)`
+constructs an `ODEProblem`), packages may also specialize
 `alg_spec(::Type{<:SpecificProblem}, ::Type{<:MyAlg})`; by default, the 2-argument
-problem-aware form delegates to the 1-argument `alg_spec(T)`. Wrapper packages may also
+problem-aware forms delegate to the 1-argument `alg_spec(T)`. Wrapper packages may also
 define methods for unwrapped foreign solver types.
 
 The default for unregistered types is `nothing`.
@@ -1180,4 +1194,5 @@ The default for unregistered types is `nothing`.
 alg_spec(::Type) = nothing
 alg_spec(::Type{<:AbstractSciMLProblem}, ::Type{T}) where {T} = alg_spec(T)
 alg_spec(alg) = alg_spec(typeof(alg))
+alg_spec(prob::AbstractSciMLProblem, ::Type{T}) where {T} = alg_spec(typeof(prob), T)
 alg_spec(prob::AbstractSciMLProblem, alg) = alg_spec(typeof(prob), typeof(alg))
