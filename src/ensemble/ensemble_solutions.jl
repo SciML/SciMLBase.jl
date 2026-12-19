@@ -309,8 +309,8 @@ end
             ci_low = vecarr_to_vectors(
                 VectorOfArray(
                     [
-                        sqrt.(sim.v.u[i] / sim.num_monte) .*
-                            1.96 for i in 1:length(sim.v)
+                        sqrt.(variance / sim.num_monte) .* 1.96
+                            for variance in sim.v.u
                     ]
                 )
             )
