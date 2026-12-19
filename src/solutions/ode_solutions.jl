@@ -255,7 +255,42 @@ function (sol::AbstractODESolution)(
     if t isa IndexedClock
         t = canonicalize_indexed_clock(t, sol)
     end
+    if symbolic_type(idxs) !== NotSymbolic() ||
+            (
+            idxs isa AbstractVector && !(eltype(idxs) <: Integer) &&
+                any(idx -> symbolic_type(idx) !== NotSymbolic(), idxs)
+        )
+        return interpolate_symbolic!(v, sol, t, deriv, idxs, continuity)
+    end
     return sol.interp(v, t, idxs, deriv, sol.prob.p, continuity)
+end
+
+function interpolate_symbolic!(v, sol, t::Number, deriv::Type, idxs, continuity)
+    v .= sol(t, deriv, idxs, continuity)
+    return v
+end
+
+function interpolate_symbolic!(
+        v, sol, t::AbstractVector{<:Number}, deriv::Type, idxs, continuity
+    )
+    # Reuse batched interval selection: evaluating each time separately can
+    # pick a different side at a duplicate initial save.
+    values = sol(t, deriv, idxs, continuity).u
+    axes(v) == axes(values) ||
+        throw(DimensionMismatch("The output buffer must have one entry per interpolation time."))
+    if eltype(v) <: Number
+        v .= values
+    else
+        for i in eachindex(v, values)
+            buffer = isassigned(v, i) ? v[i] : nothing
+            if buffer isa AbstractArray && ArrayInterface.ismutable(buffer)
+                buffer .= values[i]
+            else
+                v[i] = values[i]
+            end
+        end
+    end
+    return v
 end
 
 function (sol::AbstractODESolution)(
