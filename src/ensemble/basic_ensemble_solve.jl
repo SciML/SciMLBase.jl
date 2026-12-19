@@ -506,17 +506,72 @@ function solve_batch(
     return tighten_container_eltype(batch_data)
 end
 
+# Same widening as Base `map`/`collect`: `nothing` and `missing` stay as small
+# Union members instead of collapsing the join to `Any`.
+function _map_nonnothingtype(::Type{T}) where {T}
+    if T === Nothing
+        return Union{}
+    elseif T isa Union
+        A = _map_nonnothingtype(T.a)
+        B = _map_nonnothingtype(T.b)
+        A === Union{} && return B
+        B === Union{} && return A
+        return Union{A, B}
+    else
+        return T
+    end
+end
+_map_payloadtype(T) = nonmissingtype(_map_nonnothingtype(T))
+function _map_widen_eltype(T, S)
+    return Union{T, S, typejoin(_map_payloadtype(T), _map_payloadtype(S))}
+end
+
 function responsible_map(f, II...)
-    batch_data = Vector{
-        Core.Compiler.return_type(
-            f, Tuple{ntuple(i -> typeof(II[i][1]), Val(length(II)))...}
-        ),
-    }(
-        undef,
-        length(II[1])
+    n = length(II[1])
+    T = Core.Compiler.return_type(
+        f, Tuple{ntuple(i -> typeof(II[i][1]), Val(length(II)))...}
     )
+    batch_data = Vector{T}(undef, n)
+    if Core.Compiler.return_type(
+            f, Tuple{ntuple(i -> eltype(II[i]), Val(length(II)))...}
+        ) <: T
+        return _responsible_map_typed!(batch_data, f, II)
+    end
+    return _responsible_map_widen(batch_data, f, II)
+end
+
+function _responsible_map_typed!(batch_data::Vector, f, II::Tuple{Any})
+    I = II[1]
+    for i in 1:length(I)
+        batch_data[i] = f(I[i])
+    end
+    return batch_data
+end
+
+function _responsible_map_typed!(batch_data::Vector, f, II)
     for i in 1:length(II[1])
-        batch_data[i] = f(ntuple(ii -> II[ii][i], Val(length(II)))...)
+        batch_data[i] = f(ntuple(j -> II[j][i], Val(length(II)))...)
+    end
+    return batch_data
+end
+
+function _responsible_map_widen(batch_data, f, II)
+    n = length(II[1])
+    for i in 1:n
+        val = f(ntuple(j -> II[j][i], Val(length(II)))...)
+        # Widen when a later element does not fit (Base map/collect).
+        if val isa eltype(batch_data)
+            @inbounds batch_data[i] = val
+        else
+            new_data = Vector{
+                _map_widen_eltype(eltype(batch_data), typeof(val)),
+            }(
+                undef, n
+            )
+            copyto!(new_data, 1, batch_data, 1, i - 1)
+            batch_data = new_data
+            @inbounds batch_data[i] = val
+        end
     end
     return batch_data
 end
@@ -579,16 +634,46 @@ end
 end
 
 function tmap(f, args...)
-    batch_data = Vector{
-        Core.Compiler.return_type(f, Tuple{typeof.(getindex.(args, 1))...}),
-    }(
-        undef,
-        length(args[1])
-    )
-    Threads.@threads for i in 1:length(args[1])
-        store_batch_result!(batch_data, f(getindex.(args, i)...), i)
+    n = length(args[1])
+    T = Core.Compiler.return_type(f, Tuple{typeof.(getindex.(args, 1))...})
+    batch_data = Vector{T}(undef, n)
+    # When eltype inference proves every result fits in T, return the typed
+    # vector directly so callers (e.g. EnsembleThreads solve) stay concrete.
+    if Core.Compiler.return_type(f, Tuple{map(eltype, args)...}) <: T
+        Threads.@threads for i in 1:n
+            store_batch_result!(batch_data, f(getindex.(args, i)...), i)
+        end
+        return batch_data
     end
-    return batch_data
+    # Misfits go here; widen once after the thread barrier (in-loop widen races).
+    misfit = Vector{Any}(undef, n)
+    Threads.@threads for i in 1:n
+        v = f(getindex.(args, i)...)
+        if v isa T
+            @inbounds batch_data[i] = v
+        else
+            @inbounds misfit[i] = v
+        end
+    end
+    any_misfit = false
+    for i in 1:n
+        if isassigned(misfit, i)
+            any_misfit = true
+            break
+        end
+    end
+    any_misfit || return batch_data
+    U = T
+    for i in 1:n
+        if isassigned(misfit, i)
+            U = _map_widen_eltype(U, typeof(misfit[i]))
+        end
+    end
+    out = Vector{U}(undef, n)
+    for i in 1:n
+        @inbounds out[i] = isassigned(misfit, i) ? misfit[i] : batch_data[i]
+    end
+    return out
 end
 
 function solve_batch(
