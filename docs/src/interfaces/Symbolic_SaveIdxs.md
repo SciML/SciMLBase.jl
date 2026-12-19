@@ -13,6 +13,8 @@ breaking symbolic queries.
 ## Required Behavior
 
 - `sol[x]` should use the saved value for a saved symbolic state `x`.
+- A symbolic selection that reorders all states retains that order in the saved
+  data and records the mapping so symbolic indexing still returns the right state.
 - `state_values(sol, i)` should reconstruct a full state-like object by starting
   from the problem's original state layout and replacing the saved entries.
 - Time-series parameters saved from discrete callbacks should be recognized as
