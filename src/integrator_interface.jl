@@ -1073,7 +1073,9 @@ does not finalize the integrator.
 """
 function check_error!(integrator::DEIntegrator)
     code = check_error(integrator)
-    integrator.sol = solution_new_retcode(integrator.sol, code)
+    if code !== integrator.sol.retcode
+        integrator.sol = solution_new_retcode(integrator.sol, code)
+    end
     if code != ReturnCode.Success
         postamble!(integrator)
     end

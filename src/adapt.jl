@@ -45,6 +45,7 @@ function adapt_structure(to, f::OverrideInitData)
         f.initializeprobmap,
         f.initializeprobpmap,
         nothing,  # Set metadata to nothing for GPU compatibility
-        f.is_update_oop
+        f.is_update_oop,
+        f.initializeprob_du0map
     )
 end

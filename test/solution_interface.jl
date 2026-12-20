@@ -33,6 +33,8 @@ end
     @test all(SciMLBase.successful_retcode, successful)
     @test all(!SciMLBase.successful_retcode(code) for code in unsuccessful)
     @test ReturnCode.Default in unsuccessful
+    @test ReturnCode.Singular in unsuccessful
+    @test !SciMLBase.successful_retcode(ReturnCode.Singular)
     @test ReturnCode.Stalled in unsuccessful
     @test SciMLBase.successful_retcode(ConvertibleRetcode(ReturnCode.Success))
     @test !SciMLBase.successful_retcode(ConvertibleRetcode(ReturnCode.MaxIters))
