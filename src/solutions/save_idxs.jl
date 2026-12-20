@@ -512,7 +512,7 @@ end
 function interpolation_history(sol)
     history = get_parameter_timeseries_collection(sol)
     parent(history) isa NamedTuple || return history
-    return resolve_named_clocks(get_root_indp(sol.prob), history)
+    return resolve_named_clocks(get_root_indp(symbolic_container(sol)), history)
 end
 
 function create_parameter_timeseries_collection(sswf::SavedSubsystemWithFallback, ps, tspan)

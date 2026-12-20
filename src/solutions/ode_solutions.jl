@@ -771,6 +771,15 @@ function solution_slice(sol::ODESolution{T, N}, I) where {T, N}
     return @set sol.dense = false
 end
 
+# Index the stored samples directly for projected partitions. DiffEqArray
+# cannot infer their dimensions by indexing a TupleOfArraysWrapper.
+function slice_discrete(disc, idxs)
+    if disc isa DiffEqArray && eltype(disc.u) <: TupleOfArraysWrapper
+        return held_samples(disc.u[idxs], disc.t[idxs])
+    end
+    return disc[idxs]
+end
+
 mask_discretes(::Nothing, _, _...) = nothing
 
 function mask_discretes(
@@ -778,7 +787,7 @@ function mask_discretes(
     )
     masked_discretes = map_partition_buffers(discretes) do disc
         i = searchsortedlast(disc.t, new_t)
-        disc[i:i]
+        slice_discrete(disc, i:i)
     end
     return ParameterTimeseriesCollection(masked_discretes, parameter_values(discretes))
 end
@@ -788,7 +797,7 @@ function mask_discretes(discretes::ParameterTimeseriesCollection, new_t, ::Abstr
     masked_discretes = map_partition_buffers(discretes) do disc
         mini = searchsortedfirst(disc.t, mint)
         maxi = searchsortedlast(disc.t, maxt)
-        disc[mini:maxi]
+        slice_discrete(disc, mini:maxi)
     end
     return ParameterTimeseriesCollection(masked_discretes, parameter_values(discretes))
 end
@@ -798,7 +807,7 @@ function mask_discretes(discretes::ParameterTimeseriesCollection, new_t, _)
         idxs = map(new_t) do t
             searchsortedlast(disc.t, t)
         end
-        disc[idxs]
+        slice_discrete(disc, idxs)
     end
     return ParameterTimeseriesCollection(masked_discretes, parameter_values(discretes))
 end

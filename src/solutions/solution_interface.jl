@@ -81,7 +81,10 @@ Base.@propagate_inbounds function Base.getproperty(A::AbstractSolution, sym::Sym
     end
 end
 
-SymbolicIndexingInterface.symbolic_container(A::AbstractSolution) = A.prob
+function SymbolicIndexingInterface.symbolic_container(A::AbstractSolution)
+    # A custom solution can provide a clock history without a problem or symbols.
+    return hasfield(typeof(A), :prob) || hasproperty(A, :prob) ? A.prob : EMPTY_SYMBOLCACHE
+end
 SymbolicIndexingInterface.parameter_values(A::AbstractSolution) = parameter_values(A.prob)
 function SymbolicIndexingInterface.parameter_values(A::AbstractSolution, i)
     return parameter_values(parameter_values(A), i)
@@ -141,9 +144,9 @@ function SymbolicIndexingInterface.state_values(sol::AbstractTimeseriesSolution,
 
     original = state_values(sol.prob)
     saved = sol.u[i]
-    # With no updates the generic Array reconstruction would infer a bottom
+    # With no updates the generic array reconstruction would infer a bottom
     # element type. Keep calling remake_buffer for custom state containers.
-    if original isa Array && saved isa AbstractArray && isempty(saved)
+    if original isa Union{Array, SArray, StaticArraysCore.MArray} && saved isa AbstractArray && isempty(saved)
         return copy(original)
     end
     if !(saved isa AbstractArray)
