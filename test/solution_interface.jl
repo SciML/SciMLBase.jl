@@ -19,6 +19,246 @@ Base.convert(::Type{ReturnCode.T}, retcode::ConvertibleRetcode) = retcode.value
     @test SciMLBase.build_linear_solution(nothing, u, zeros(1), nothing)[] == u[]
 end
 
+@testset "Saved state positions and time selections" begin
+    f = ODEFunction((u, p, t) -> u; sys = SymbolCache([:x, :y], [], :t))
+    states = [[1.0, 9.0], [3.0, 6.0], [5.0, 4.0]]
+    prob = ODEProblem(f, first(states), (0.0, 1.0))
+    for selection in ([1], [1, 2], [2, 1], [2, 1, 2], [1, 1])
+        idxs, ss = @inferred SciMLBase.get_save_idxs_and_saved_subsystem(prob, selection)
+        @test idxs == selection
+        @test SciMLBase.get_saved_state_idxs(ss) == selection
+        @test ss.state_map == Dict(idx => i for (i, idx) in enumerate(selection))
+        recovered = SciMLBase.get_saved_state_idxs(ss)
+        empty!(recovered)
+        @test SciMLBase.get_saved_state_idxs(ss) == selection
+        sol = SciMLBase.build_solution(
+            prob, nothing, [0.0, 0.5, 1.0], [u[idxs] for u in states]; saved_subsystem = ss
+        )
+        @test sol[:x, 1] == 1.0
+        @test sol[:x, 1:1] == [1.0]
+        @test sol[:x, 1:3] == [1.0, 3.0, 5.0]
+        @test sol[:x, [3, 1, 3]] == [5.0, 1.0, 5.0]
+        @test sol[:x, Bool[true, false, true]] == [1.0, 5.0]
+        @test isempty(sol[:x, Int[]])
+        @test_throws BoundsError sol[:x, [1, 4]]
+        @test SymbolicIndexingInterface.state_values(sol, 3:-1:1) ==
+            [SymbolicIndexingInterface.state_values(sol, i) for i in 3:-1:1]
+        if 2 in selection
+            @test sol[:y, [2, 1]] == [6.0, 9.0]
+        end
+    end
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, Int[])
+    sol = SciMLBase.build_solution(prob, nothing, [0.0], [Float64[]]; saved_subsystem = ss)
+    restored = SymbolicIndexingInterface.state_values(sol, 1)
+    @test restored == prob.u0
+    @test restored !== prob.u0
+    @test_throws BoundsError SymbolicIndexingInterface.state_values(sol, 2)
+
+    empty_f = ODEFunction((u, p, t) -> nothing; sys = SymbolCache(Symbol[], Symbol[], :t))
+    stateless = ODEProblem(empty_f, nothing, (0.0, 1.0))
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(stateless, Int[])
+    sol = SciMLBase.build_solution(stateless, nothing, [0.0], [Float64[]]; saved_subsystem = ss)
+    @test SymbolicIndexingInterface.state_values(sol, 1) === nothing
+end
+
+struct TaggedSample <: AbstractVector{Float64}
+    data::Vector{Float64}
+    tag::Symbol
+end
+Base.size(u::TaggedSample) = size(u.data)
+Base.getindex(u::TaggedSample, i::Int) = u.data[i]
+Base.copy(u::TaggedSample) = copy(u.data)
+
+function SymbolicIndexingInterface.remake_buffer(sys, original::TaggedSample, idxs, vals)
+    updated = copy(original)
+    updated[idxs] = vals
+    return TaggedSample(updated, original.tag)
+end
+
+@testset "Parameter-only solutions retain custom state metadata" begin
+    initial = TaggedSample([1.0, 3.0], :sample)
+    f = ODEFunction((u, p, t) -> u; sys = SymbolCache([:x, :y], [], :t))
+    prob = ODEProblem(f, initial, (0.0, 1.0))
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, Int[])
+    sol = SciMLBase.build_solution(prob, nothing, [0.0], [Float64[]]; saved_subsystem = ss)
+    value = SymbolicIndexingInterface.state_values(sol, 1)
+    @test value == initial
+    @test value isa TaggedSample && value.tag === :sample
+end
+
+struct NumberedClocks{S}
+    cache::S
+end
+SymbolicIndexingInterface.symbolic_container(sys::NumberedClocks) = sys.cache
+function SciMLBase.create_parameter_timeseries_collection(::NumberedClocks, p, tspan)
+    event = DiffEqArray([[7.0]], [first(tspan)])
+    internal = DiffEqArray([[13.0]], [first(tspan)])
+    return ParameterTimeseriesCollection((; event, internal), copy(p))
+end
+function SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
+        ::NumberedClocks, ps, update::Pair{Int}
+    )
+    ps[first(update)] = only(last(update))
+    return ps
+end
+
+@testset "Unlabelled clock in a positional provider" begin
+    timeseries_parameters = Dict(:p => SymbolicIndexingInterface.ParameterTimeseriesIndex(1, 1))
+    provider = NumberedClocks(SymbolCache([:x], [:p], :t; timeseries_parameters))
+    f = ODEFunction((u, p, t) -> u; sys = provider)
+    prob = ODEProblem(f, [1.0], (0.0, 1.0), zeros(2))
+    sol = SciMLBase.build_solution(prob, nothing, [0.0, 1.0], [[1.0], [1.0]])
+    @test sol([0.0]; idxs = :p).u == [7.0]
+end
+
+struct EventsOnly end
+function SciMLBase.create_parameter_timeseries_collection(::EventsOnly, ps, tspan)
+    event = DiffEqArray([[1.0]], [first(tspan)])
+    other = DiffEqArray([[2.0]], [first(tspan)])
+    return ParameterTimeseriesCollection((; event, other), copy(ps))
+end
+
+struct ForwardedEvents
+    inner::EventsOnly
+end
+SymbolicIndexingInterface.symbolic_container(sys::ForwardedEvents) = sys.inner
+
+@testset "Named history without an index provider" begin
+    clock = SymbolicIndexingInterface.ParameterTimeseriesIndex(:event, 1)
+    ss = SciMLBase.SavedSubsystem(
+        Dict(2 => 1), Dict(clock => clock), nothing, Set([:event]), nothing, nothing, nothing
+    )
+    sys = SciMLBase.SavedSubsystemWithFallback(ss, EventsOnly())
+    history = SciMLBase.create_parameter_timeseries_collection(sys, [1.0], (0.0, 1.0))
+    @test history[clock] == [1.0]
+    @test history[(:other, :event)] == (other = history[:other], event = history[:event])
+
+    f = ODEFunction((u, p, t) -> u; sys = ForwardedEvents(EventsOnly()))
+    prob = ODEProblem(f, [1.0], (0.0, 1.0), [1.0])
+    sol = SciMLBase.build_solution(prob, nothing, [0.0, 1.0], [[1.0], [1.0]])
+    clocks = SymbolicIndexingInterface.get_parameter_timeseries_collection(sol)
+    @test clocks[clock] == [1.0]
+    @test clocks[[:other, :event]] == (other = clocks[:other], event = clocks[:event])
+    @test clocks[:] == (event = clocks[:event], other = clocks[:other])
+end
+
+struct ClockBuffers{T}
+    data::T
+end
+# The provider lists the clocks in a different order than it iterates the buffers.
+Base.eachindex(b::ClockBuffers) = reverse(keys(b.data))
+Base.length(b::ClockBuffers) = length(b.data)
+Base.iterate(b::ClockBuffers, args...) = iterate(b.data, args...)
+Base.getindex(b::ClockBuffers, id::Symbol) = b.data[id]
+
+struct DictionaryClocks{T}
+    data::T
+end
+Base.eachindex(b::DictionaryClocks) = keys(b.data)
+Base.length(b::DictionaryClocks) = length(b.data)
+Base.iterate(b::DictionaryClocks, args...) = iterate(values(b.data), args...)
+Base.getindex(b::DictionaryClocks, id) = b.data[id]
+dictionary_clocks(b) = DictionaryClocks(Dict(1 => b.event, 2 => b.other))
+
+struct NamedClockProvider{T, F}
+    cache::T
+    wrap::F
+end
+SymbolicIndexingInterface.symbolic_container(sys::NamedClockProvider) = sys.cache
+function SciMLBase.create_parameter_timeseries_collection(sys::NamedClockProvider, ps, tspan)
+    event = DiffEqArray([[7.0]], [first(tspan)])
+    other = DiffEqArray([[11.0, 12.0]], [first(tspan)])
+    return ParameterTimeseriesCollection(sys.wrap((event = event, other = other)), copy(ps))
+end
+SciMLBase.get_saveable_values(::NamedClockProvider, ps, id) = id in (:event, 1) ? ps[1:1] : ps[2:3]
+function SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
+        ::NamedClockProvider, ps, args::Pair...
+    )
+    for (id, value) in args
+        if id in (:event, 1)
+            ps[1] = only(value)
+        else
+            ps[2:3] = value
+        end
+    end
+    return ps
+end
+
+@testset "Saved states preserve clock identifiers and initialized samples" for (a, b, wrap) in (
+        (:event, :other, identity), (1, 2, identity), (:event, 2, identity),
+        (1, :other, identity), (Int32(1), Int32(2), identity), (:event, :other, ClockBuffers), (1, 2, dictionary_clocks),
+    )
+    event = SymbolicIndexingInterface.ParameterTimeseriesIndex(a, 1)
+    clocks = Dict(
+        :p => event, :q => SymbolicIndexingInterface.ParameterTimeseriesIndex(b, 1),
+        :r => SymbolicIndexingInterface.ParameterTimeseriesIndex(b, 2)
+    )
+    sys = NamedClockProvider(SymbolCache([:x, :y], [:p, :q, :r], :t; timeseries_parameters = clocks), wrap)
+    f = ODEFunction((u, p, t) -> u; sys)
+    prob = ODEProblem(f, [3.0, 4.0], (0.0, 1.0), zeros(3))
+    for saved in (nothing, [2])
+        _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, saved)
+        states = saved === nothing ? [[3.0, 4.0], [3.0, 5.0]] : [[4.0], [5.0]]
+        sol = SciMLBase.build_solution(prob, nothing, [0.0, 1.0], states; saved_subsystem = ss)
+        history = SymbolicIndexingInterface.get_parameter_timeseries_collection(sol)
+        if saved === nothing && wrap === identity
+            @test parent(history) isa NamedTuple
+            @test eachindex(history) == (:event, :other)
+        else
+            @test Set(eachindex(history)) == Set((a, b))
+        end
+        if wrap === identity
+            # The provider's unprojected NamedTuple accepts symbols and native Int.
+            @test history[(:other, :event)] == (other = history[:other], event = history[:event])
+            if saved !== nothing
+                @test history[b] === history[:other]
+                @test history[a] === history[:event]
+            end
+        end
+        @test sol([0.0]; idxs = :p).u == [7.0]
+        @test sol([0.0]; idxs = :q).u == [11.0]
+    end
+    if wrap === ClockBuffers
+        _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [2])
+        wrapper = SciMLBase.SavedSubsystemWithFallback(ss, sys)
+        @test SciMLBase.get_saveable_values(wrapper, [4.0, 3.0, 1.0], a) == [4.0]
+        sol = SciMLBase.build_solution(prob, nothing, [0.0], [[4.0]]; saved_subsystem = ss)
+        @test SymbolicIndexingInterface.timeseries_parameter_index(sol, :p) == event
+        @test SymbolicIndexingInterface.parameter_values_at_time(sol, sol, 0.0) == [7.0, 11.0, 12.0]
+        SciMLBase.save_discretes!(sol, 0.5, [8.0], a)
+        @test SymbolicIndexingInterface.parameter_values_at_time(sol, sol, 0.5) == [8.0, 11.0, 12.0]
+    end
+    for selection in ([:y, :p], [:y, :p, :q], [:y, :p, :q, :r])
+        idxs, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, selection)
+        @test idxs == [2]
+        @test a in ss.identity_partitions
+        sol = SciMLBase.build_solution(
+            prob, nothing, [0.0, 1.0], [[4.0], [5.0]]; saved_subsystem = ss
+        )
+        history = SymbolicIndexingInterface.get_parameter_timeseries_collection(sol)
+        @test SymbolicIndexingInterface.timeseries_parameter_index(sol, :p) == event
+        @test history[event] == [7.0]
+        # Query the vector first, before scalar replay populates the parameter cache.
+        @test sol([0.0]; idxs = :p).u == [7.0]
+        if wrap === identity
+            @test history[1] === history[:event]
+            @test history[2] === history[:other]
+            @test first(history[1:2]) === history[:event]
+            @test history[Int32(2)] === history[:other]
+            @test history[SymbolicIndexingInterface.ParameterTimeseriesIndex(1, 1)] == [7.0]
+            if :q in selection
+                @test collect(eachindex(history)) == [a, b]
+            end
+        end
+        if :q in selection && :r ∉ selection
+            @test length(history[b].u) == length(history[b].t) == 1
+            @test history[ss.timeseries_params_map[clocks[:q]]] == [11.0]
+        end
+        expected = [7.0, :q in selection ? 11.0 : 0.0, :r in selection ? 12.0 : 0.0]
+        @test SymbolicIndexingInterface.parameter_values_at_time(sol, sol, 0.0) == expected
+    end
+end
+
 @testset "ReturnCode success classification" begin
     successful = (
         ReturnCode.Success,

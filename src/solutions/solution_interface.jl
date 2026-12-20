@@ -133,14 +133,29 @@ function SymbolicIndexingInterface.state_values(sol::AbstractTimeseriesSolution,
     ss = get_saved_subsystem(sol)
     ss === nothing && return sol.u[i]
 
+    # Each selected time has its own saved state. Index the time axis first
+    # so masks, permutations and repeated times follow array indexing.
+    if i isa AbstractArray
+        return map(Base.Fix1(state_values, sol), eachindex(sol.u)[i])
+    end
+
     original = state_values(sol.prob)
     saved = sol.u[i]
+    # With no updates the generic Array reconstruction would infer a bottom
+    # element type. Keep calling remake_buffer for custom state containers.
+    if original isa Array && saved isa AbstractArray && isempty(saved)
+        return copy(original)
+    end
     if !(saved isa AbstractArray)
         saved = [saved]
     end
     idxs = similar(saved, eltype(keys(ss.state_map)))
-    for (k, v) in ss.state_map
-        idxs[v] = k
+    if ss.repeated_state_idxs === nothing
+        for (k, v) in ss.state_map
+            idxs[v] = k
+        end
+    else
+        copyto!(idxs, ss.repeated_state_idxs)
     end
     replaced = remake_buffer(sol, original, idxs, saved)
     return replaced

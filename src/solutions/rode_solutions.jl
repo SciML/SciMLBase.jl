@@ -184,8 +184,8 @@ end
 function get_interpolated_discretes(sol::AbstractRODESolution, t, deriv, continuity)
     is_parameter_timeseries(sol) == Timeseries() || return nothing
 
-    discs::ParameterTimeseriesCollection = get_parameter_timeseries_collection(sol)
-    interp_discs = map(discs) do partition
+    discs::ParameterTimeseriesCollection = interpolation_history(sol)
+    interp_discs = map_partition_buffers(discs) do partition
         hold_discrete(partition.u, partition.t, t)
     end
     return ParameterTimeseriesCollection(interp_discs, parameter_values(discs))
