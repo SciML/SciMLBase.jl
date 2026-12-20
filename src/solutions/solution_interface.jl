@@ -81,10 +81,7 @@ Base.@propagate_inbounds function Base.getproperty(A::AbstractSolution, sym::Sym
     end
 end
 
-function SymbolicIndexingInterface.symbolic_container(A::AbstractSolution)
-    # A custom solution can provide a clock history without a problem or symbols.
-    return hasfield(typeof(A), :prob) || hasproperty(A, :prob) ? A.prob : EMPTY_SYMBOLCACHE
-end
+SymbolicIndexingInterface.symbolic_container(A::AbstractSolution) = A.prob
 SymbolicIndexingInterface.parameter_values(A::AbstractSolution) = parameter_values(A.prob)
 function SymbolicIndexingInterface.parameter_values(A::AbstractSolution, i)
     return parameter_values(parameter_values(A), i)

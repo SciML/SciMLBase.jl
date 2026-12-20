@@ -61,6 +61,23 @@ end
     @test SymbolicIndexingInterface.state_values(sol, 1) === nothing
 end
 
+@testset "Repeated symbolic states preserve each position" begin
+    f = ODEFunction((u, p, t) -> u; sys = SymbolCache([:x, :y, :z], [], :t))
+    prob = ODEProblem(f, [1.0, 9.0, 8.0], (0.0, 1.0))
+    for (symbols, indices) in (
+            ([:x, :x], [1, 1]), ([:x, :x, :y], [1, 1, 2]),
+            ([:y, :x, :y, :x], [2, 1, 2, 1]),
+        )
+        idxs, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, symbols)
+        @test idxs == indices
+        @test SciMLBase.get_saved_state_idxs(ss) == indices
+        sol = SciMLBase.build_solution(
+            prob, nothing, [0.0], [prob.u0[idxs]]; saved_subsystem = ss
+        )
+        @test sol[:x, 1] == 1.0
+    end
+end
+
 struct TaggedSample <: AbstractVector{Float64}
     data::Vector{Float64}
     tag::Symbol
@@ -184,6 +201,33 @@ function SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
     return ps
 end
 
+@testset "A positional clock is inactive on this span" for id in (1, :event)
+    clocks = Dict(
+        :p => SymbolicIndexingInterface.ParameterTimeseriesIndex(id, 1),
+        :q => SymbolicIndexingInterface.ParameterTimeseriesIndex(2, 1)
+    )
+    sys = NamedClockProvider(
+        SymbolCache([:x, :y], [:p, :q], :t; timeseries_parameters = clocks),
+        buffers -> (; buffers.event)
+    )
+    f = ODEFunction((u, p, t) -> u; sys)
+    prob = ODEProblem(f, [3.0, 4.0], (1.0, 2.0), zeros(2))
+    for saved in (nothing, [2], [:y, :p])
+        _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, saved)
+        states = saved === nothing ? [[3.0, 4.0], [3.0, 5.0]] : [[4.0], [5.0]]
+        sol = SciMLBase.build_solution(prob, nothing, [1.0, 2.0], states; saved_subsystem = ss)
+        @test sol(1.0; idxs = :p) == 7.0
+        @test sol([1.0]; idxs = :p).u == [7.0]
+    end
+end
+
+struct ForwardedProblem{P, D} <: SciMLBase.AbstractODESolution{Float64, 2, Vector{Vector{Float64}}}
+    wrapped::P
+    discretes::D
+end
+Base.getproperty(s::ForwardedProblem, k::Symbol) = k === :prob ? getfield(s, :wrapped) : getfield(s, k)
+SymbolicIndexingInterface.get_parameter_timeseries_collection(s::ForwardedProblem) = s.discretes
+
 # These two solutions provide the SII interface directly. One has no
 # problem and the other delegates indexing to a different provider.
 struct NamedODESolution{D, S, I} <: SciMLBase.AbstractODESolution{Float64, 2, Vector{Vector{Float64}}}
@@ -222,6 +266,9 @@ end
     prob = ODEProblem(f, [3.0, 4.0], (0.0, 1.0), zeros(3))
     if wrap === identity
         raw = SciMLBase.create_parameter_timeseries_collection(sys, zeros(3), prob.tspan)
+        forwarded = ForwardedProblem(prob, raw)
+        @test SymbolicIndexingInterface.symbolic_container(forwarded) === prob
+        @test collect(eachindex(SciMLBase.interpolation_history(forwarded))) == [a, b]
         interp = SciMLBase.LinearInterpolation([0.0, 1.0], [[3.0, 4.0], [3.0, 5.0]])
         for sol in (NamedODESolution(raw, sys, interp), NamedRODESolution(raw, sys, interp, nothing))
             @test sol(0.0; idxs = :p) == 7.0

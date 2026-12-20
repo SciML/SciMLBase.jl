@@ -284,7 +284,8 @@ function SavedSubsystem(indp, pobj, saved_idxs::Union{AbstractArray, Tuple})
         end
     end
 
-    save_all_states = length(saved_state_idxs) == length(variable_symbols(indp))
+    save_all_states = length(saved_state_idxs) == length(variable_symbols(indp)) &&
+        allunique(saved_state_idxs)
     save_all_tsparams = num_ts_params == num_all_ts_params
     if save_all_states && save_all_tsparams
         # if we're saving everything
@@ -296,6 +297,7 @@ function SavedSubsystem(indp, pobj, saved_idxs::Union{AbstractArray, Tuple})
     else
         state_map = Dict(saved_state_idxs .=> collect(eachindex(saved_state_idxs)))
     end
+    repeated = length(state_map) == length(saved_state_idxs) ? nothing : saved_state_idxs
 
     if save_all_tsparams
         if isempty(ts_idx_to_type_to_param_idx)
@@ -304,12 +306,12 @@ function SavedSubsystem(indp, pobj, saved_idxs::Union{AbstractArray, Tuple})
             identity_partitions = Set{Ttsidx}(keys(ts_idx_to_type_to_param_idx))
         end
         return SavedSubsystem(
-            state_map, nothing, nothing, identity_partitions, nothing, nothing, nothing
+            state_map, nothing, nothing, identity_partitions, nothing, nothing, nothing, repeated
         )
     end
 
     if num_ts_params == 0
-        return SavedSubsystem(state_map, nothing, nothing, (), nothing, nothing, nothing)
+        return SavedSubsystem(state_map, nothing, nothing, (), nothing, nothing, nothing, repeated)
     end
 
     identitypartitions = Set{Ttsidx}()
@@ -342,7 +344,7 @@ function SavedSubsystem(indp, pobj, saved_idxs::Union{AbstractArray, Tuple})
     timeseries_idx_to_param_idx = Dict{TParammapKeys, TParamIdx}(timeseries_idx_to_param_idx)
     return SavedSubsystem(
         state_map, parammap, timeseries_idx_to_param_idx, identitypartitions,
-        timeseries_partition_templates, indexes_in_partition, ts_idx_to_count
+        timeseries_partition_templates, indexes_in_partition, ts_idx_to_count, repeated
     )
 end
 
@@ -489,9 +491,10 @@ function resolve_named_clocks(sys, history)
         idx = timeseries_parameter_index(sys, sym)
         idx === nothing && continue
         key = idx.timeseries_idx
-        if key isa Integer
-            ids[key] = key
+        if key isa Integer && !(key isa Bool)
+            # A clock can be inactive on this time span and have no buffer.
             numbered = true
+            checkbounds(Bool, ids, key) && (ids[key] = key)
         elseif key isa Symbol
             named = true
         end
@@ -512,7 +515,20 @@ end
 function interpolation_history(sol)
     history = get_parameter_timeseries_collection(sol)
     parent(history) isa NamedTuple || return history
-    return resolve_named_clocks(get_root_indp(symbolic_container(sol)), history)
+    # A history-only solution need not have a problem. Look up the provider
+    # first so solutions forwarding prob through getproperty still work.
+    provider = try
+        symbolic_container(sol)
+    catch err
+        missing_prob = @static if isdefined(Core, :FieldError)
+            err isa Core.FieldError && err.type === typeof(sol) && err.field === :prob
+        else
+            err isa ErrorException && err.msg == "type $(nameof(typeof(sol))) has no field prob"
+        end
+        missing_prob || rethrow()
+        EMPTY_SYMBOLCACHE
+    end
+    return resolve_named_clocks(get_root_indp(provider), history)
 end
 
 function create_parameter_timeseries_collection(sswf::SavedSubsystemWithFallback, ps, tspan)
