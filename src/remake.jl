@@ -890,7 +890,9 @@ function remake_initialization_data(sys, scimlfn, u0, t0, p, newu0, newp, ctx::R
     initdata = scimlfn.initialization_data
     return reconstruct_initialization_data(
         nothing, initdata.initializeprob, initdata.update_initializeprob!,
-        initdata.initializeprobmap, initdata.initializeprobpmap
+        initdata.initializeprobmap, initdata.initializeprobpmap;
+        is_update_oop = initdata isa OverrideInitData ? initdata.is_update_oop : Val(false),
+        initializeprob_du0map = initdata isa OverrideInitData ? initdata.initializeprob_du0map : nothing
     )
 end
 
