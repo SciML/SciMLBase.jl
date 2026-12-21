@@ -411,16 +411,22 @@ Numeric-wrapper integrations may specialize this hook to remove AD,
 uncertainty, or unit wrappers when a solver needs an ordinary numeric value for
 control flow or type selection. The default returns `x` unchanged.
 
+Methods should recurse so that nested wrappers are fully stripped. Arrays are not
+unwrapped elementwise: apply `value` to individual elements to strip their
+scalar wrappers.
+
 !!! warning "Developer API, not user API"
     Solver and numeric-wrapper packages may extend this hook. Application code
     should preserve its numeric wrappers instead of stripping them manually.
 
 # Example
 ```julia
-SciMLBase.value(x::MyTrackedNumber) = x.primal
+SciMLBase.value(x::MyTrackedNumber) = SciMLBase.value(x.primal)
 ```
 """
 value(x) = x
+# `Union{}` matches every `Type{<:Wrapper{T}}` signature without binding `T`.
+value(::Type{Union{}}) = Union{}
 
 """
     unitfulvalue(x)
@@ -432,16 +438,21 @@ uncertainty wrappers without discarding a unit carried by the primal value. The
 default returns `x` unchanged. Use [`value`](@ref) when the solver instead needs
 a fully unwrapped scalar or type.
 
+Methods should recurse so that nested wrappers are fully stripped. Arrays are not
+unwrapped elementwise: apply `unitfulvalue` to individual elements to strip
+their scalar wrappers.
+
 !!! warning "Developer API, not user API"
     Solver and numeric-wrapper packages may extend this hook. Application code
     should use its quantity package's operations directly.
 
 # Example
 ```julia
-SciMLBase.unitfulvalue(x::MyDualQuantity) = x.primal
+SciMLBase.unitfulvalue(x::MyDualQuantity) = SciMLBase.unitfulvalue(x.primal)
 ```
 """
 unitfulvalue(x) = x
+unitfulvalue(::Type{Union{}}) = Union{}
 isdistribution(u0) = false
 sse(x::Number) = abs2(x)
 
