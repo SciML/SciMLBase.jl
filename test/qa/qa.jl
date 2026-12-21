@@ -70,6 +70,7 @@ using Mooncake
 using PartialFunctions
 using PythonCall
 using ReverseDiff
+using SparseArrays
 using StaticArrays
 using Tracker
 using Zygote
@@ -92,6 +93,7 @@ using Zygote
             :SciMLBasePartialFunctionsExt,
             :SciMLBasePythonCallExt,
             :SciMLBaseReverseDiffExt,
+            :SciMLBaseSparseArraysExt,
             :SciMLBaseStaticArraysExt,
             :SciMLBaseTrackerExt,
             :SciMLBaseZygoteExt,
@@ -106,6 +108,7 @@ end
 # None of these cross a package boundary, and an extension is exactly where a package
 # is expected to wire its internals to an optional dependency.
 const _ei_own_internals = (
+    :_checkinit_algebraic_rows,
     :set_mooncakeoriginator_if_mooncake,
     :DualEltypeChecker,
     :_reshape, :add_labels!, :anyeltypedual, :build_linear_solution, :checkkwargs,
