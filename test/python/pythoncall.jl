@@ -118,3 +118,13 @@ end
     )
     @test _u0 isa Vector{Float64}
 end
+
+# Issue SciML/SciMLBase.jl#1731
+@testset "symbolic indexing of time series solutions from Python" begin
+    sys = SciMLBase.SymbolCache([:x], Symbol[], :t)
+    f = ODEFunction((u, p, t) -> -u; sys)
+    sol = solve(ODEProblem(f, [2.0], (0.0, 1.0)))
+    locals = (sol = Py(sol), x = pyjl(:x))
+    @test pyconvert(Float64, pyeval("sol[x, 1]", @__MODULE__, locals)) == 2.0
+    @test pyconvert(Vector{Float64}, pyeval("sol[x]", @__MODULE__, locals)) == sol[:x]
+end
