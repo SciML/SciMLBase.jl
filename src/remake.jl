@@ -1905,12 +1905,19 @@ function fill_vars(
     for (idx, val) in idx_to_val
         newvals[idx_to_sym[idx]] = val
     end
-    for (idx, sym) in idx_to_vsym
+    # symbols may share an index, in which case the first one fills it
+    aliased = length(idx_to_vsym) < length(allsyms)
+    for sym in allsyms
+        haskey(sym_to_idx, sym) && continue
+        idx = index_function(prob, sym)
         haskey(idx_to_val, idx) && continue
+        aliased && (idx_to_val[idx] = nothing)
         newvals[sym] = if defs !== nothing &&
                 (defval = varmap_get(defs, sym)) !== nothing &&
                 (symbolic_type(defval) != NotSymbolic() || use_defaults)
             defval
+        elseif idx === nothing
+            getsym(prob, sym)(prob)
         else
             value_function(prob, idx)
         end
