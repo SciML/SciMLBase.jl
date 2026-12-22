@@ -1846,19 +1846,20 @@ end
 function fill_u0(prob, u0; defs = nothing, use_defaults = false)
     return fill_vars(
         prob, u0; defs, use_defaults, allsyms = variable_symbols(prob),
-        index_function = variable_index
+        index_function = variable_index, value_function = state_values
     )
 end
 
 function fill_p(prob, p; defs = nothing, use_defaults = false)
     return fill_vars(
         prob, p; defs, use_defaults, allsyms = parameter_symbols(prob),
-        index_function = parameter_index
+        index_function = parameter_index, value_function = parameter_values
     )
 end
 
 function fill_vars(
-        prob, varmap; defs = nothing, use_defaults = false, allsyms, index_function
+        prob, varmap; defs = nothing, use_defaults = false, allsyms, index_function,
+        value_function
     )
     scalar_syms = Any[]
     for sym in allsyms
@@ -1900,23 +1901,19 @@ function fill_vars(
             idx_to_val[ii] = vv
         end
     end
-    for sym in allsyms
-        haskey(sym_to_idx, sym) && continue
-        idx = index_function(prob, sym)
+    newvals = anydict()
+    for (idx, val) in idx_to_val
+        newvals[idx_to_sym[idx]] = val
+    end
+    for (idx, sym) in idx_to_vsym
         haskey(idx_to_val, idx) && continue
-        sym_to_idx[sym] = idx
-        idx_to_sym[idx] = sym
-        idx_to_val[idx] = if defs !== nothing &&
+        newvals[sym] = if defs !== nothing &&
                 (defval = varmap_get(defs, sym)) !== nothing &&
                 (symbolic_type(defval) != NotSymbolic() || use_defaults)
             defval
         else
-            getsym(prob, sym)(prob)
+            value_function(prob, idx)
         end
-    end
-    newvals = anydict()
-    for (idx, val) in idx_to_val
-        newvals[idx_to_sym[idx]] = val
     end
     for (k, v) in varmap
         haskey(sym_to_idx, k) && continue
