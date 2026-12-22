@@ -276,6 +276,13 @@ and `specialization` as `func`.
 function remake(
         func::AbstractSciMLFunction; f = missing, g = missing, f2 = missing, kwargs...
     )
+    # A rebuild from unchanged properties reproduces `func`, but looks up the methods of
+    # every user function again to validate them.
+    if (f === missing || f === func) && f2 === missing && !is_split_function(func) &&
+            (g === missing || hasproperty(func, :g) && g === func.g) &&
+            all(k -> hasproperty(func, k) && getproperty(func, k) === kwargs[k], keys(kwargs))
+        return func
+    end
     # retain iip and spec of original function
     iip = isinplace(func)
     spec = specialization(func)
