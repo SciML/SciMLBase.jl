@@ -250,6 +250,11 @@ function _checkinit_algebraic_rows(M)
     return any(rows) ? rows : nothing
 end
 
+# Reductions over the stored diagonal avoid scalar indexing of device arrays.
+function _checkinit_algebraic_rows(M::Diagonal)
+    return any(iszero, M.diag) ? map(iszero, M.diag) : nothing
+end
+
 """
     $(TYPEDSIGNATURES)
 

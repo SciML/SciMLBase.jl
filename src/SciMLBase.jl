@@ -34,7 +34,7 @@ using SymbolicIndexingInterface: SymbolicIndexingInterface, ArraySymbolic,
     with_updated_parameter_timeseries_values
 using DocStringExtensions: DocStringExtensions, FIELDS, SIGNATURES, TYPEDEF,
     TYPEDFIELDS, TYPEDSIGNATURES
-using LinearAlgebra: LinearAlgebra, I, UniformScaling, det, norm
+using LinearAlgebra: LinearAlgebra, Diagonal, I, UniformScaling, det, norm
 using Statistics: Statistics, mean, median
 using Distributed: Distributed, CachingPool, myid, nworkers, pmap, workers
 using Markdown: Markdown
