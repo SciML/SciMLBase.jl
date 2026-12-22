@@ -257,6 +257,16 @@ function _similar_namedtuple_merge_ignore_nothing(a::NamedTuple, b::NamedTuple)
     )
 end
 
+# Whether every entry of `kw` is identical to the field of `func` with the same name. Generated
+# because it compiles much cheaper than the equivalent `all` over `keys(kw)`.
+@generated function _has_identical_fields(func, kw::NamedTuple{names}) where {names}
+    all(name -> hasfield(func, name), names) || return false
+    return foldr(names; init = true) do name, rest
+        field = QuoteNode(name)
+        :(getfield(func, $field) === getfield(kw, $field) && $rest)
+    end
+end
+
 """
     remake(func::AbstractSciMLFunction; f = missing, g = missing, f2 = missing, kwargs...)
 
@@ -280,7 +290,7 @@ function remake(
     # every user function again to validate them.
     if (f === missing || f === func) && f2 === missing && !is_split_function(func) &&
             (g === missing || hasproperty(func, :g) && g === func.g) &&
-            all(k -> hasproperty(func, k) && getproperty(func, k) === kwargs[k], keys(kwargs))
+            _has_identical_fields(func, values(kwargs))
         return func
     end
     # retain iip and spec of original function

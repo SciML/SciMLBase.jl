@@ -513,6 +513,18 @@ end
     @test prob2.f.f.jac == fjac!
 end
 
+@testset "`remake` of an unchanged `SciMLFunction` does not rebuild it" begin
+    f!(du, u, p, t) = (du .= u)
+    jac!(J, u, p, t) = (J .= 0)
+    func = ODEFunction(f!; jac = jac!)
+    prob = ODEProblem(func, [1.0], (0.0, 1.0), [1.0])
+    @test remake(prob; p = [2.0]).f === func
+    # A rebuild is `===` to `func`, so only its allocations tell the two apart.
+    remake_bytes(f) = @allocated remake(f)
+    remake_bytes(func)
+    @test remake_bytes(func) == 0
+end
+
 @testset "Issue#925: `remake` retains specialization of explicit `f`" begin
     f = ODEFunction{false, SciMLBase.FullSpecialize}((u, p, t) -> u)
     prob = ODEProblem(f, nothing, nothing)
