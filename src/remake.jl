@@ -269,12 +269,12 @@ function _remake_problem_function(probf, f, initialization_data)
     return remake(probf; f = coalesce(f, probf), initialization_data)
 end
 
-# For problems which also store `g`.
+# For `SDEProblem`, which also stores `g` and always takes it from `f.g`. An `SDDEProblem`
+# can hold a `g` other than `f.g`, so it must not use this.
 function _remake_problem_function(prob, f, g, initialization_data)
     probf = prob.f
-    if f === missing && g === missing && prob.g === probf.g &&
-            initialization_data === nothing && !has_initialization_data(probf) &&
-            !is_split_function(probf)
+    if f === missing && g === missing && initialization_data === nothing &&
+            !has_initialization_data(probf) && !is_split_function(probf)
         return probf
     end
     return remake(probf; f = coalesce(f, probf), g = coalesce(g, prob.g), initialization_data)
@@ -1194,7 +1194,9 @@ function remake(
         seed = prob.seed
     end
 
-    f = _remake_problem_function(prob, f, g, initialization_data)
+    f = coalesce(f, prob.f)
+    g = coalesce(g, prob.g)
+    f = remake(prob.f; f, g, initialization_data)
     iip = isinplace(prob)
 
     h = coalesce(h, prob.h)
