@@ -1,4 +1,4 @@
-using Test, SciMLBase, SymbolicIndexingInterface, Accessors, StaticArrays, ConstructionBase
+using Test, SciMLBase, SymbolicIndexingInterface, Accessors, StaticArrays, ConstructionBase, ForwardDiff
 
 function simplependulum!(du, u, p, t)
     θ = u[1]
@@ -461,6 +461,8 @@ end
     @test typeof(remade.probs) == typeof(prob.probs)
     @test remade.probs[1].p === remade.p
     @test remade.probs[1].A == [2.0;;]
+    @test remade.probs[1].A !== lin.A
+    @test remade.probs[1].b !== lin.b
     @test lin.A == [1.0;;]
     @test state_values(remake(prob; u0 = [3.0])) === nothing
 
@@ -472,6 +474,53 @@ end
     remade = remake(mixed; u0 = [7.0], p = [5.0])
     @test map(state_values, remade.probs) == [nothing, [7.0]]
     @test all(block -> block.p === remade.p, remade.probs)
+end
+
+struct SCCDeferredLinearSys end
+function SciMLBase.get_new_A_b(::SCCDeferredLinearSys, f, p, A, b; scc_remake = false, kwargs...)
+    T = eltype(p)
+    A, b = T.(A), T.(b)
+    scc_remake && return A, b
+    isfinite(p[1]) || throw(DomainError(p[1], "dependency cache is not populated"))
+    return f.update_Ab(A, b, p)
+end
+
+struct SCCEagerLinearSys end
+SciMLBase.get_new_A_b(::SCCEagerLinearSys, f, p, A, b; kwargs...) = f.update_Ab(A, b, p)
+
+@testset "SCC linear remake backend context" begin
+    for sys in (SCCDeferredLinearSys(), SCCEagerLinearSys()),
+            container in (Tuple, collect), static in (false, true), guessed in (false, true)
+        A = static ? SA[2.0;;] : [2.0;;]
+        b = static ? SA[4.0] : [4.0]
+        u0 = guessed ? copy(b) : nothing
+        f = SciMLBase.SymbolicLinearInterface(;
+            update_Ab = (A, b, p) -> (p[1] .* A, p[1] .* b),
+            sys, observed = nothing, metadata = nothing
+        )
+        lin = LinearProblem{false}(A, b, [1.0]; u0, f)
+        prob = SCCNonlinearProblem(container((lin,)), (Returns(nothing),), lin.p, true)
+        for newp in ([2.0], [ForwardDiff.Dual(2.0, 1.0)], BigFloat[2])
+            block = only(remake(prob; p = newp).probs)
+            if !guessed && container === Tuple
+                @test block === lin
+            else
+                @test block.p === newp
+                expected = sys isa SCCDeferredLinearSys ? one(newp[1]) : newp[1]
+                @test block.A == expected .* A
+                @test block.b == expected .* b
+                @test eltype(block.A) == eltype(block.b) == eltype(newp)
+                @test (block.A isa StaticArray) == static
+            end
+        end
+        @test remake(lin; p = [2.0]).A == 2 .* A
+        if sys isa SCCDeferredLinearSys
+            @test_throws DomainError remake(lin; p = [NaN])
+            if guessed || container !== Tuple
+                @test only(remake(prob; p = [NaN]).probs).A == A
+            end
+        end
+    end
 end
 
 @testset "SCCNonlinearProblem remake preserves Vector container eltype" begin

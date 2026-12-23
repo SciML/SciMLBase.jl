@@ -1553,20 +1553,23 @@ function _scc_state_slice(newu0::SVector, offset, ::Val{N}) where {N}
     return SVector{N, eltype(newu0)}(values)
 end
 
+_scc_remake_subproblem(prob; kwargs...) = remake(prob; kwargs...)
+_scc_remake_subproblem(prob::LinearProblem; kwargs...) = remake(prob; scc_remake = true, kwargs...)
+
 function scc_update_subproblems(probs::Vector, newu0, newp, parameters_alias)
     offset = Ref(0)
     out = map(probs) do subprob
         u0 = state_values(subprob)
         if u0 === nothing
-            return parameters_alias === Val(true) ? remake(subprob; p = newp) : subprob
+            return parameters_alias === Val(true) ? _scc_remake_subproblem(subprob; p = newp) : subprob
         end
         # N should be inferred if `prob` and `subprob.u0` are type-stable.
         N = length(u0)
         _u0 = _scc_state_slice(newu0, offset[], Val(N))
         subprob = if parameters_alias === Val(true)
-            remake(subprob; u0 = _u0, p = newp)
+            _scc_remake_subproblem(subprob; u0 = _u0, p = newp)
         else
-            remake(subprob; u0 = _u0)
+            _scc_remake_subproblem(subprob; u0 = _u0)
         end
         offset[] += length(state_values(subprob))
         return subprob
@@ -1589,9 +1592,9 @@ end
         N = length(state_values(subprob))
         _u0 = _scc_state_slice(newu0, offset, Val(N))
         if parameters_alias
-            subprob = remake(subprob; u0 = _u0, p = newp)
+            subprob = _scc_remake_subproblem(subprob; u0 = _u0, p = newp)
         else
-            subprob = remake(subprob; u0 = _u0)
+            subprob = _scc_remake_subproblem(subprob; u0 = _u0)
         end
         offset += N
     end
@@ -1660,7 +1663,7 @@ end
 function remake(
         prob::LinearProblem; u0 = missing, p = missing, A = missing, b = missing,
         f = missing, interpret_symbolicmap = true, use_defaults = false, kwargs = missing,
-        _kwargs...
+        scc_remake = false, _kwargs...
     )
     u0, p = updated_u0_p(prob, u0, p; interpret_symbolicmap, use_defaults)
     f = coalesce(f, prob.f)
@@ -1668,7 +1671,7 @@ function remake(
     A = @coalesce(A, copy(prob.A))
     b = @coalesce(b, copy(prob.b))
 
-    A, b = _get_new_A_b(f, p, A, b)
+    A, b = _get_new_A_b(f, p, A, b; scc_remake)
 
     if kwargs === missing
         # Splat as NamedTuples to stay off the `merge(::Any, ::Pairs)` invalidation path.
@@ -1708,6 +1711,11 @@ Return the matrix and right-hand side for a symbolic `LinearProblem` after `rema
 Implementations must accept and forward arbitrary keyword arguments for compatibility
 with future symbolic remake options.
 
+- `scc_remake = false`: Set to `true` when remaking a linear block inside an
+  `SCCNonlinearProblem`. Dependency caches in `p` may not yet be filled. A backend may
+  skip evaluation for blocks that read these caches, but must still return `A` and `b`
+  with the promoted element type. The SCC solver re-evaluates them after `explicitfuns!`.
+
 # Returns
 
 - `(new_A, new_b)`: Updated linear-system data. Implementations may mutate and return
@@ -1716,8 +1724,10 @@ with future symbolic remake options.
 # Extension Rules
 
 Symbolic-system packages may specialize on `root_indp` and interface types they own. The
-returned objects must define the same linear problem represented by `f` and `p`, and must
-remain valid inputs to the original `LinearProblem` constructor.
+returned objects must remain valid inputs to the original `LinearProblem` constructor.
+Unless evaluation is deferred under `scc_remake = true`, they must define the linear
+problem represented by `f` and `p`; deferred values must be re-evaluated before the block
+is solved.
 
 # Example
 
