@@ -72,6 +72,10 @@ const AbstractSolution = Union{AbstractTimeseriesSolution, AbstractNoTimeSolutio
 Base.@propagate_inbounds function Base.getproperty(A::AbstractSolution, sym::Symbol)
     if sym === :ps
         return ParameterIndexingProxy(A)
+    elseif sym === :u
+        # Enzyme loses the shadow of `A` in `getfield(A, sym)` when `sym` is not a constant:
+        # https://github.com/EnzymeAD/Enzyme.jl/issues/4266
+        return getfield(A, :u)
     else
         return getfield(A, sym)
     end
