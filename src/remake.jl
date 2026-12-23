@@ -257,14 +257,27 @@ function _similar_namedtuple_merge_ignore_nothing(a::NamedTuple, b::NamedTuple)
     )
 end
 
-# Whether every entry of `kw` is identical to the field of `func` with the same name. Generated
-# because it compiles much cheaper than the equivalent `all` over `keys(kw)`.
-@generated function _has_identical_fields(func, kw::NamedTuple{names}) where {names}
-    all(name -> hasfield(func, name), names) || return false
-    return foldr(names; init = true) do name, rest
-        field = QuoteNode(name)
-        :(getfield(func, $field) === getfield(kw, $field) && $rest)
+# The function of a remade problem. It is `probf` itself when the caller replaces nothing:
+# rebuilding it would only look up the methods of every user function again. This is decided
+# by what the caller left out, not by comparing values, so that reverse-mode AD keeps the
+# dependency on anything that was passed.
+function _remake_problem_function(probf, f, initialization_data)
+    if f === missing && initialization_data === nothing &&
+            !has_initialization_data(probf) && !is_split_function(probf)
+        return probf
     end
+    return remake(probf; f = coalesce(f, probf), initialization_data)
+end
+
+# For problems which also store `g`.
+function _remake_problem_function(prob, f, g, initialization_data)
+    probf = prob.f
+    if f === missing && g === missing && prob.g === probf.g &&
+            initialization_data === nothing && !has_initialization_data(probf) &&
+            !is_split_function(probf)
+        return probf
+    end
+    return remake(probf; f = coalesce(f, probf), g = coalesce(g, prob.g), initialization_data)
 end
 
 """
@@ -286,13 +299,6 @@ and `specialization` as `func`.
 function remake(
         func::AbstractSciMLFunction; f = missing, g = missing, f2 = missing, kwargs...
     )
-    # A rebuild from unchanged properties reproduces `func`, but looks up the methods of
-    # every user function again to validate them.
-    if (f === missing || f === func) && f2 === missing && !is_split_function(func) &&
-            (g === missing || hasproperty(func, :g) && g === func.g) &&
-            _has_identical_fields(func, values(kwargs))
-        return func
-    end
     # retain iip and spec of original function
     iip = isinplace(func)
     spec = specialization(func)
@@ -685,15 +691,14 @@ function _remake_odeproblem(
         initialization_data = nothing
     end
 
-    f = coalesce(f, prob.f)
     f = if prob.f isa DynamicalODEFunction &&
             specialization(prob.f) === FunctionWrapperSpecialize
         ptspan = promote_tspan(tspan)
         _remake_functionwrapper_dynamical(
-            prob.f, f, initialization_data, newu0, newp, ptspan[1]
+            prob.f, coalesce(f, prob.f), initialization_data, newu0, newp, ptspan[1]
         )
     else
-        remake(prob.f; f, initialization_data)
+        _remake_problem_function(prob.f, f, initialization_data)
     end
 
     if specialization(f) === FunctionWrapperSpecialize &&
@@ -1041,9 +1046,7 @@ function remake(
     if seed === missing
         seed = prob.seed
     end
-    f = coalesce(f, prob.f)
-    g = coalesce(g, prob.g)
-    f = remake(prob.f; f, g, initialization_data)
+    f = _remake_problem_function(prob, f, g, initialization_data)
     iip = isinplace(prob)
 
     prob = if kwargs === missing
@@ -1098,8 +1101,7 @@ function remake(
         initialization_data = nothing
     end
 
-    f = coalesce(f, prob.f)
-    f = remake(prob.f; f, initialization_data)
+    f = _remake_problem_function(prob.f, f, initialization_data)
 
     h = coalesce(h, prob.h)
     constant_lags = coalesce(constant_lags, prob.constant_lags)
@@ -1192,9 +1194,7 @@ function remake(
         seed = prob.seed
     end
 
-    f = coalesce(f, prob.f)
-    g = coalesce(g, prob.g)
-    f = remake(prob.f; f, g, initialization_data)
+    f = _remake_problem_function(prob, f, g, initialization_data)
     iip = isinplace(prob)
 
     h = coalesce(h, prob.h)
@@ -1279,8 +1279,7 @@ function remake(
         initialization_data = nothing
     end
 
-    f = coalesce(f, prob.f)
-    f = remake(prob.f; f, initialization_data)
+    f = _remake_problem_function(prob.f, f, initialization_data)
 
     du0 = coalesce(du0, prob.du0)
     differential_vars = coalesce(differential_vars, prob.differential_vars)
@@ -1413,8 +1412,7 @@ function remake(
         initialization_data = nothing
     end
 
-    f = coalesce(f, prob.f)
-    f = remake(prob.f; f, initialization_data)
+    f = _remake_problem_function(prob.f, f, initialization_data)
 
     if problem_type === missing
         problem_type = prob.problem_type
@@ -1477,8 +1475,7 @@ function remake(
         initialization_data = nothing
     end
 
-    f = coalesce(f, prob.f)
-    f = remake(prob.f; f, initialization_data)
+    f = _remake_problem_function(prob.f, f, initialization_data)
 
     if lowered_problem === missing
         lowered_problem = prob.lowered_problem
@@ -1533,8 +1530,7 @@ function remake(
         initialization_data = nothing
     end
 
-    f = coalesce(f, prob.f)
-    f = remake(prob.f; f, initialization_data)
+    f = _remake_problem_function(prob.f, f, initialization_data)
 
     if lb === missing
         lb = prob.lb
