@@ -54,6 +54,11 @@ end
 Base.getindex(A::GridSolution, sym::Symbol) = sym === :t ? reshape(A.t, :, 1) : A.u[sym]
 Base.getindex(A::GridSolution, sym::Symbol, inds...) = A[sym][inds...]
 
+# The coordinate grid as a range, under a key type of its own so that `sol[sym]` still infers.
+struct GridKey end
+Base.getindex(A::GridSolution, ::GridKey) = range(0.0, 1.0; length = A.disc_data.n)
+Base.getindex(A::GridSolution, key::GridKey, inds...) = A[key][inds...]
+
 # The cell of a coordinate and the weight of its right end.
 function cell(n, ξ)
     h = 1 / (n - 1)
@@ -158,6 +163,9 @@ losses = [
     "sol(t, xs) at a range" => ps -> sum(wrapped(ps, md)(0.5, 0:0.25:1)),
     # Indexing and evaluation of one solution object in the same loss.
     "sol[:u] and sol(t, x)" => ps -> (sol = wrapped(ps, md); sum(abs2, sol[:u]) + sol(0.5, 0.3)),
+    # A slice of the grid, which is a range.
+    "sol[:u, 3, 1:2] weighted by the grid" =>
+        ps -> (sol = wrapped(ps, md); sum(sol[:u, 3, 1:2] .* sol[GridKey(), 1:2])),
 ]
 # The observed field, whose observed function also depends on the parameters.
 observed_losses = [
@@ -252,6 +260,48 @@ end
     end
 end
 
+# A discretizer whose solver gives an optimization solution, which has no `prob`: its parameters
+# are those of its cache. The states are the field `:u`, and `:v` is observed from them without
+# the parameters.
+struct FitMetadata <: SciMLBase.AbstractDifferentiableDiscretizationMetadata{Val(false)} end
+const FitSolution{T, N, S} = SciMLBase.PDENoTimeSolution{T, N, S, FitMetadata}
+
+observe_square(u, p) = u .^ 2
+
+function SciMLBase.PDENoTimeSolution(sol::SciMLBase.OptimizationSolution, md::FitMetadata)
+    fields = Dict(:u => copy(sol.u), :v => observe_square(sol.u, sol.cache.p))
+    return SciMLBase.PDENoTimeSolution{
+        eltype(sol.u), 1, typeof(fields), typeof(md), typeof(sol), Nothing, Vector{Symbol},
+        Vector{Symbol}, Nothing, typeof(sol.alg), Nothing, typeof(sol.stats),
+    }(
+        fields, sol, nothing, [:x], [:u, :v], md, nothing, sol.alg, nothing, sol.retcode,
+        sol.stats
+    )
+end
+
+Base.getindex(A::FitSolution, sym::Symbol) = A.u[sym]
+
+function SciMLBase.pde_index_cotangent(A::FitSolution, sym, Δ)
+    sym === :u && return (; u = collect(Δ), observed = ())
+    sym === :v && return (; u = nothing, observed = [(observe_square, collect(Δ))])
+    return nothing
+end
+
+function fitted(x)
+    cache = SciMLBase.DefaultOptimizationCache(
+        OptimizationFunction((u, p) -> sum(abs2, u .- p)), [2.0]
+    )
+    return SciMLBase.wrap_sol(SciMLBase.build_solution(cache, nothing, x, 0.0), FitMetadata())
+end
+
+# Enzyme stops on an assertion of its own in the constructor rule of this wrapper.
+@testset "a solution without `prob`, $(backend_name(backend))" for backend in (ZYGOTE, MOONCAKE)
+    x0 = [0.5, 1.5]
+    for loss in (x -> sum(abs2, fitted(x)[:u]), x -> sum(abs2, fitted(x)[:v]))
+        @test DifferentiationInterface.gradient(loss, backend, x0) ≈ ForwardDiff.gradient(loss, x0)
+    end
+end
+
 # Under Mooncake the parameter part of an observed value goes back as fdata or rdata, by the
 # form of the parameters and of their problem: a number or a matrix, in a `NonlinearProblem`,
 # which is mutable, and in a `DAEProblem`, which is not. The solutions are built directly.
@@ -278,6 +328,17 @@ end
     @test DifferentiationInterface.gradient(direct, MOONCAKE, [2.0]) ≈ [1.0]
 end
 
+# A range that the hook maps back to the states. A slice of it has no cotangent per element
+# under Mooncake and Enzyme, which give a range a tangent of its fields.
+struct StateGridKey end
+Base.getindex(A::GridSolution, ::StateGridKey) = range(0.0, 1.0; length = A.disc_data.n)
+Base.getindex(A::GridSolution, key::StateGridKey, inds...) = A[key][inds...]
+function SciMLBase.pde_index_cotangent(
+        A::SciMLBase.PDETimeSeriesSolution{T, N, S, GridMetadata}, ::StateGridKey, Δ
+    ) where {T, N, S}
+    return (; u = [zero(u) for u in A.original_sol.u], observed = ())
+end
+
 @testset "without the hooks the rules error instead of guessing" begin
     hookless = HooklessMetadata(n)
     @testset "$(backend_name(backend))" for backend in BACKENDS
@@ -297,4 +358,11 @@ end
     @test_throws "cannot return the cotangent" DifferentiationInterface.gradient(
         x -> sum(wrapped(p0, md)(0.5, Scaled(x[1], x[2:3]))), ENZYME, [0.5, 0.3, 0.4]
     )
+    # A slice of a range that depends on the solve.
+    for backend in (MOONCAKE, ENZYME)
+        @test_throws "covers a range" DifferentiationInterface.gradient(
+            ps -> (sol = wrapped(ps, md); sum(sol[:u, 3, 1:2] .* sol[StateGridKey(), 1:2])),
+            backend, p0
+        )
+    end
 end

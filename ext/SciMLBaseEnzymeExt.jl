@@ -247,15 +247,28 @@ function EnzymeRules.reverse(
     if Δ !== nothing
         s = sym.val
         is = map(i -> i.val, inds)
+        constant = false
         if !isempty(is)
-            # `sol[sym, inds...]` is `sol[sym][inds...]` in the interface.
-            Δfield = fill!(similar(A.val[s]), 0)
-            view(Δfield, is...) .+= Δ  # accumulates over a repeated index
+            # `sol[sym, inds...]` is `sol[sym][inds...]` in the interface. A range, such as a
+            # grid, has a shadow of its fields rather than of its elements: a slice of it
+            # scatters nothing, and the hook must return `nothing` for its key.
+            field = A.val[s]
+            constant = field isa AbstractRange
+            Δfield = fill!(similar(field), 0)
+            constant || (view(Δfield, is...) .+= Δ)  # accumulates over a repeated index
             Δ = Δfield
         end
-        _accumulate_original_sol!(A, pde_index_cotangent(A.val, s, Δ))
+        c = pde_index_cotangent(A.val, s, Δ)
+        constant && c !== nothing && throw(_range_slice_error())
+        _accumulate_original_sol!(A, c)
     end
     return (nothing, nothing, map(Returns(nothing), inds)...)
+end
+
+function _range_slice_error()
+    return ArgumentError(
+        "Reverse-mode differentiation of `sol[sym, inds...]` covers a range `sol[sym]` only for a key that does not depend on the solve, such as a grid."
+    )
 end
 
 const PDECallArgument = Union{Number, AbstractArray, Colon}

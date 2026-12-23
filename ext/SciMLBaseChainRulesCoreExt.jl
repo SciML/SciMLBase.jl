@@ -293,7 +293,8 @@ end
 
 # The cotangent of `A.original_sol` that a hook describes, with the observed terms pulled
 # back through the AD system in use. Their parameter part goes in `prob.p`, where the
-# solver's rules look for the parameter cotangent of an observed value.
+# solver's rules look for the parameter cotangent of an observed value. Without one, the
+# cotangent has no `prob`, which an optimization solution, for instance, does not have.
 function _original_sol_cotangent(config, A, c)
     c === nothing && return NoTangent()
     sol = A.original_sol
@@ -304,6 +305,7 @@ function _original_sol_cotangent(config, A, c)
     else
         hastime ? copy(c.u) : c.u
     end
+    isempty(c.observed) && return ChainRulesCore.Tangent{typeof(sol)}(; u = Δu)
     p = parameter_values(sol)
     Δp = NoTangent()
     for term in c.observed
@@ -320,7 +322,8 @@ function _original_sol_cotangent(config, A, c)
         end
         Δp = Δp + ChainRulesCore.unthunk(dp)
     end
-    Δprob = Δp isa AbstractZero ? NoTangent() : ChainRulesCore.Tangent{typeof(sol.prob)}(; p = Δp)
+    Δp isa AbstractZero && return ChainRulesCore.Tangent{typeof(sol)}(; u = Δu)
+    Δprob = ChainRulesCore.Tangent{typeof(sol.prob)}(; p = Δp)
     return ChainRulesCore.Tangent{typeof(sol)}(; u = Δu, prob = Δprob)
 end
 
