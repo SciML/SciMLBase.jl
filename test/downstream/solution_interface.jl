@@ -450,15 +450,29 @@ end
             end
         end
 
+        function saved_state_series(sol, idx)
+            ss = SciMLBase.get_saved_subsystem(sol)
+            pos = ss === nothing ? idx :
+                findfirst(==(idx), SciMLBase.get_saved_state_idxs(ss))
+            return map(u -> u[pos], sol.u)
+        end
+
         full = solve(prob, Tsit5(); saveat = 0.1)
         # all states, natural order
         sol = solve(prob, Tsit5(); saveat = 0.1, save_idxs = [:x, :y, :z])
         @test sol.u[end] == [full[x][end], full[y][end], full[z][end]]
+        @test sol[x] == saved_state_series(sol, xidx)
+        @test sol[z] == saved_state_series(sol, zidx)
         # all states, permuted order must be preserved
         solr = solve(prob, Tsit5(); saveat = 0.1, save_idxs = [:z, :y, :x])
         @test solr.u[end] == [full[z][end], full[y][end], full[x][end]]
-        @test solr[x] == full[x]
-        @test solr[z] == full[z]
+        # Indexing must return the saved column. A separate full solve can
+        # differ by 1 ULP at saveat points, so compare trajectories with ≈.
+        @test solr[x] == saved_state_series(solr, xidx)
+        @test solr[z] == saved_state_series(solr, zidx)
+        @test solr[x] ≈ full[x]
+        @test solr[z] ≈ full[z]
+        @test solr[x] != solr[z]
         # `Num` selection of all states
         soln = solve(prob, Tsit5(); saveat = 0.1, save_idxs = [x, y, z])
         @test soln.u[end] == [full[x][end], full[y][end], full[z][end]]
