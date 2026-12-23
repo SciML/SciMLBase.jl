@@ -2004,6 +2004,13 @@ PrecompileTools.@compile_workload begin
     remake(prob_lin, b = [2.0, 3.0])
     remake(prob_sde, u0 = [2.0, 0.0, 0.0])
 
+    # Rebuilding a function. The problem `remake`s above keep theirs, and without these calls
+    # less of the rebuild is cached, which slows the first `remake` that does replace something.
+    for prob in (prob_ode_iip, prob_ode_oop, prob_nl_iip, prob_nl_oop)
+        remake(prob.f; f = prob.f, initialization_data = nothing)
+    end
+    remake(prob_sde.f; f = prob_sde.f, g = prob_sde.g, initialization_data = nothing)
+
     # RODEProblem
     rode_f(du, u, p, t, W) = (du .= u .* W; nothing)
     RODEProblem(rode_f, u0, tspan)
