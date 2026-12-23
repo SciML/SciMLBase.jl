@@ -19,6 +19,100 @@ Base.convert(::Type{ReturnCode.T}, retcode::ConvertibleRetcode) = retcode.value
     @test SciMLBase.build_linear_solution(nothing, u, zeros(1), nothing)[] == u[]
 end
 
+@testset "Symbolic queries on projected state samples" begin
+    f = ODEFunction((u, p, t) -> [2.0, -3.0]; sys = SymbolCache([:x, :y], [], :t))
+    prob = ODEProblem(f, [1.0, 9.0], (0.0, 1.0))
+    for selection in ([1], [2], [2, 1])
+        _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, selection)
+        states = [u[selection] for u in ([1.0, 9.0], [3.0, 6.0])]
+        sol = SciMLBase.build_solution(prob, nothing, [0.0, 1.0], states; saved_subsystem = ss)
+        @test sol(0.0; idxs = 1) == states[1][1]
+        @test sol(1.0) == states[2]
+        for (i, sym, vals) in ((1, :x, [1.0, 3.0]), (2, :y, [9.0, 6.0]))
+            expr = :(2 * $sym + t)
+            if i in selection
+                @test sol[expr, 2] == 2 * vals[2] + 1
+                @test sol(1.0; idxs = expr) == 2 * vals[2] + 1
+                @test sol([1.0]; idxs = expr).u == [2 * vals[2] + 1]
+                @test sol(0.5, Val{1}; idxs = sym) == vals[2] - vals[1]
+                if pkgversion(SymbolicIndexingInterface) >= v"0.3.57"
+                    @test SymbolicIndexingInterface.getsym(sol, sym; inbounds = false)(sol, 2) == vals[2]
+                end
+                @test sol[sym, 2] == vals[2]
+                @test sol(0.5; idxs = sym) ≈ sum(vals) / 2
+                @test sol([0.0, 1.0]; idxs = sym).u == vals
+                @test sol(1.0; idxs = [sym]) == vals[2:2]
+                @test sol([1.0]; idxs = [sym]).u == [vals[2:2]]
+            else
+                @test SymbolicIndexingInterface.state_values(sol, 2)[i] == prob.u0[i]
+                @test_throws ArgumentError sol[expr, 2]
+                @test_throws ArgumentError sol(1.0; idxs = expr)
+                @test_throws ArgumentError sol([1.0]; idxs = expr)
+                if pkgversion(SymbolicIndexingInterface) >= v"0.3.57"
+                    @test_throws ArgumentError SymbolicIndexingInterface.getsym(sol, sym; inbounds = false)(sol, 2)
+                end
+                @test_throws ArgumentError sol[sym]
+                @test_throws ArgumentError sol[sym, 2]
+                @test_throws ArgumentError sol[sym, 1:2]
+                @test_throws ArgumentError sol[sym, [1, 2]]
+                @test_throws ArgumentError sol[[:x, :y], 2]
+                @test_throws ArgumentError sol([1.0]; idxs = sym)
+                @test_throws ArgumentError sol(1.0; idxs = sym)
+            end
+        end
+    end
+end
+
+struct SavedObservations end
+SymbolicIndexingInterface.symbolic_container(::SavedObservations) = SymbolCache([:x, :y], [], :t)
+SymbolicIndexingInterface.is_observed(::SavedObservations, sym) = sym in (:twice_x, :twice_y)
+function Base.getproperty(::SavedObservations, sym::Symbol)
+    sym === :twice_x && return :(2 * x)
+    sym === :twice_y && return :(2 * y)
+    throw(ArgumentError("Unknown observation $sym"))
+end
+SymbolicIndexingInterface.observed(::SavedObservations, sym::Expr) = SymbolicIndexingInterface.observed(SymbolicIndexingInterface.symbolic_container(SavedObservations()), sym)
+SymbolicIndexingInterface.get_all_timeseries_indexes(::SavedObservations, sym::Symbol) = Set([SymbolicIndexingInterface.ContinuousTimeseries()])
+@testset "Raw columns and observed states" begin
+    for selector in ([1], [2, 1], [2], [1, 2])
+        f = ODEFunction((u, p, t) -> [2.0, -3.0]; sys = SavedObservations())
+        prob = ODEProblem(f, [1.0, 9.0], (0.0, 1.0))
+        ss = SciMLBase.SavedSubsystem(prob, prob.p, selector)
+        sol = SciMLBase.build_solution(prob, nothing, [0.0, 1.0], [u[selector] for u in ([1.0, 9.0], [3.0, 6.0])]; saved_subsystem = ss)
+        A = sol([0.0, 1.0])
+        @test A.u == sol.u
+        @test sol([1.0]; idxs = Any[1]).u == [[sol.u[2][1]]]
+        @test sol([1.0]; idxs = Any[1, :t]).u == [[sol.u[2][1], 1.0]]
+        for (sym, i, val, name) in ((:x, 1, [1.0, 3.0], :twice_x), (:y, 2, [9.0, 6.0], :twice_y))
+            if i in selector
+                @test A[sym] == val
+                @test sol[name, 2] == 2 * val[2]
+                @test sol(1.0; idxs = name) == 2 * val[2]
+                @test sol([0.0, 1.0]; idxs = name).u == 2 .* val
+                @test A[name] == 2 .* val
+            else
+                @test_throws ArgumentError A[sym]
+                @test_throws ArgumentError sol[name, 2]
+                @test_throws ArgumentError sol([1.0]; idxs = name)
+                @test_throws ArgumentError sol(1.0; idxs = name)
+                @test_throws ArgumentError A[name]
+            end
+        end
+    end
+    obs(::Expr, u::Vector{Float64}, p, t) = 2 * u[1] + t
+    f = ODEFunction((u, p, t) -> [2.0, -3.0]; sys = SymbolCache([:x, :y], [], :t), observed = obs)
+    prob = ODEProblem(f, [1.0, 9.0], (0.0, 1.0))
+    for selector in ([1], [1, 2], [2, 1])
+        ss = SciMLBase.SavedSubsystem(prob, prob.p, selector)
+        sol = SciMLBase.build_solution(prob, nothing, [0.0, 1.0], [u[selector] for u in ([1.0, 9.0], [3.0, 6.0])]; saved_subsystem = ss)
+        expr = :(2 * x + t)
+        @test sol[expr, 2] == 7.0
+        @test sol([1.0])[expr] == [7.0]
+        @test sol(1.0; idxs = expr) == 7.0
+        @test sol([1.0]; idxs = expr).u == [7.0]
+    end
+end
+
 @testset "ReturnCode success classification" begin
     successful = (
         ReturnCode.Success,
@@ -33,6 +127,8 @@ end
     @test all(SciMLBase.successful_retcode, successful)
     @test all(!SciMLBase.successful_retcode(code) for code in unsuccessful)
     @test ReturnCode.Default in unsuccessful
+    @test ReturnCode.Singular in unsuccessful
+    @test !SciMLBase.successful_retcode(ReturnCode.Singular)
     @test ReturnCode.Stalled in unsuccessful
     @test SciMLBase.successful_retcode(ConvertibleRetcode(ReturnCode.Success))
     @test !SciMLBase.successful_retcode(ConvertibleRetcode(ReturnCode.MaxIters))
