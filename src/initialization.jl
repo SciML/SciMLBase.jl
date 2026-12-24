@@ -250,9 +250,12 @@ function _checkinit_algebraic_rows(M)
     return any(rows) ? rows : nothing
 end
 
-# Reductions over the stored diagonal avoid scalar indexing of device arrays.
+# `map` runs on the device for device arrays, but keeps sparse and lazy containers,
+# which cannot be copied to a device residual in bulk.
 function _checkinit_algebraic_rows(M::Diagonal)
-    return any(iszero, M.diag) ? map(iszero, M.diag) : nothing
+    any(iszero, M.diag) || return nothing
+    ArrayInterface.fast_scalar_indexing(M.diag) || return map(iszero, M.diag)
+    return [iszero(x) for x in M.diag]
 end
 
 """

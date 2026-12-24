@@ -43,9 +43,12 @@ end
         @test check(wrap(SparseArrays.spdiagm(ones(2))), [5.0, 1.0]) == (u0, nothing, true)
     end
     for device in (identity, jl)
-        M = Diagonal(device([1.0, 0.0]))
-        @test check(M, device([5.0, 0.0])) == (u0, nothing, true)
-        @test_throws SciMLBase.CheckInitFailureError check(M, device([5.0, 1.0]))
+        # The mask of a sparse host diagonal must also reach a device residual.
+        for d in (device([1.0, 0.0]), SparseArrays.sparsevec([1], [1.0], 2))
+            M = Diagonal(d)
+            @test check(M, device([5.0, 0.0])) == (u0, nothing, true)
+            @test_throws SciMLBase.CheckInitFailureError check(M, device([5.0, 1.0]))
+        end
         for d in ([1.0, 1.0], [2.0, 3.0])
             @test check(Diagonal(device(d)), device([5.0, 1.0])) == (u0, nothing, true)
         end
