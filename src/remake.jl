@@ -890,7 +890,9 @@ function remake_initialization_data(sys, scimlfn, u0, t0, p, newu0, newp, ctx::R
     initdata = scimlfn.initialization_data
     return reconstruct_initialization_data(
         nothing, initdata.initializeprob, initdata.update_initializeprob!,
-        initdata.initializeprobmap, initdata.initializeprobpmap
+        initdata.initializeprobmap, initdata.initializeprobpmap;
+        is_update_oop = initdata isa OverrideInitData ? initdata.is_update_oop : Val(false),
+        initializeprob_du0map = initdata isa OverrideInitData ? initdata.initializeprob_du0map : nothing
     )
 end
 
@@ -1844,19 +1846,20 @@ end
 function fill_u0(prob, u0; defs = nothing, use_defaults = false)
     return fill_vars(
         prob, u0; defs, use_defaults, allsyms = variable_symbols(prob),
-        index_function = variable_index
+        index_function = variable_index, value_function = state_values
     )
 end
 
 function fill_p(prob, p; defs = nothing, use_defaults = false)
     return fill_vars(
         prob, p; defs, use_defaults, allsyms = parameter_symbols(prob),
-        index_function = parameter_index
+        index_function = parameter_index, value_function = parameter_values
     )
 end
 
 function fill_vars(
-        prob, varmap; defs = nothing, use_defaults = false, allsyms, index_function
+        prob, varmap; defs = nothing, use_defaults = false, allsyms, index_function,
+        value_function
     )
     scalar_syms = Any[]
     for sym in allsyms
@@ -1898,23 +1901,26 @@ function fill_vars(
             idx_to_val[ii] = vv
         end
     end
+    newvals = anydict()
+    for (idx, val) in idx_to_val
+        newvals[idx_to_sym[idx]] = val
+    end
+    # symbols may share an index, in which case the first one fills it
+    aliased = length(idx_to_vsym) < length(allsyms)
     for sym in allsyms
         haskey(sym_to_idx, sym) && continue
         idx = index_function(prob, sym)
         haskey(idx_to_val, idx) && continue
-        sym_to_idx[sym] = idx
-        idx_to_sym[idx] = sym
-        idx_to_val[idx] = if defs !== nothing &&
+        aliased && (idx_to_val[idx] = nothing)
+        newvals[sym] = if defs !== nothing &&
                 (defval = varmap_get(defs, sym)) !== nothing &&
                 (symbolic_type(defval) != NotSymbolic() || use_defaults)
             defval
-        else
+        elseif idx === nothing
             getsym(prob, sym)(prob)
+        else
+            value_function(prob, idx)
         end
-    end
-    newvals = anydict()
-    for (idx, val) in idx_to_val
-        newvals[idx_to_sym[idx]] = val
     end
     for (k, v) in varmap
         haskey(sym_to_idx, k) && continue
