@@ -61,7 +61,7 @@ function augment(
     ) where {T, N, Q, B}
     p = hasproperty(sol.prob, :p) ? sol.prob.p : nothing
     return DiffEqArray(
-        A.u, A.t, p, sol; discretes,
+        A.u, A.t, p, saved_symbol_provider(sol, true); discretes,
         sol.interp, sol.dense
     )
 end
@@ -103,6 +103,99 @@ SymbolicIndexingInterface.state_values(A::AbstractNoTimeSolution) = A.u
 
 function get_saved_subsystem(sol::T) where {T <: AbstractTimeseriesSolution}
     return hasfield(T, :saved_subsystem) ? sol.saved_subsystem : nothing
+end
+
+# SymbolicIndexingInterface reads reconstructed states from a solution, but
+# interpolants and resampled DiffEqArrays hold only the saved columns. Keep
+# numeric indexing in storage order and map just the symbolic state reads.
+struct SavedSymbolProvider{S, M}
+    sol::S
+    positions::M
+    compact::Bool
+end
+SymbolicIndexingInterface.symbolic_container(provider::SavedSymbolProvider) = provider.sol
+
+function saved_symbol_provider(sol, compact)
+    ss = get_saved_subsystem(sol)
+    ss === nothing && return sol
+    ss.state_map isa AbstractDict || return sol
+    return SavedSymbolProvider(sol, ss.state_map, compact)
+end
+
+function saved_position(provider, i)
+    pos = get(provider.positions, i, nothing)
+    pos === nothing && throw(ArgumentError("State $i was not saved. Include it in save_idxs to query it."))
+    return provider.compact ? pos : i
+end
+
+function SymbolicIndexingInterface.variable_index(provider::SavedSymbolProvider, sym)
+    i = variable_index(provider.sol, sym)
+    i === nothing && return nothing
+    i isa AbstractArray && return map(Base.Fix1(saved_position, provider), i)
+    return saved_position(provider, i)
+end
+
+# An observed function can depend on states that are not in its name.
+# Check the actual reads and never substitute u0 for an omitted state.
+struct SavedStateView{T, N, V, P} <: AbstractArray{T, N}
+    values::V
+    provider::P
+    dims::NTuple{N, Int}
+end
+
+Base.IndexStyle(::Type{<:SavedStateView}) = IndexLinear()
+Base.size(u::SavedStateView) = u.dims
+Base.getindex(u::SavedStateView, i::Int) = u.values[saved_position(u.provider, i)]
+
+function observed_state(provider, values)
+    original = state_values(provider.sol.prob)
+    original === nothing && return nothing
+    if length(provider.positions) == length(original)
+        provider.compact || return values
+        # A complete observation can keep its concrete array type.
+        if size(values) == size(original) && all(i -> provider.positions[i] == i, eachindex(original))
+            return values
+        end
+        return map(i -> values[provider.positions[i]], LinearIndices(original))
+    end
+    return SavedStateView{eltype(values), ndims(original), typeof(values), typeof(provider)}(
+        values, provider, size(original)
+    )
+end
+
+function check_expression_states(provider, sym)
+    if sym isa Expr
+        foreach(Base.Fix1(check_expression_states, provider), sym.args)
+    elseif sym isa Symbol && is_variable(provider.sol, sym)
+        variable_index(provider, sym)
+    end
+    return nothing
+end
+
+function SymbolicIndexingInterface.observed(provider::SavedSymbolProvider, sym)
+    f = SymbolicIndexingInterface.observed(provider.sol, sym)
+    # A SymbolCache expression lists its dependencies explicitly. Check them
+    # once so a user-supplied expression evaluator can dispatch on the
+    # original concrete state type even when only some states were saved.
+    if sym isa Expr && get_root_indp(provider.sol.prob) isa SymbolicIndexingInterface.SymbolCache
+        check_expression_states(provider, sym)
+        provider.compact || return f
+        original = state_values(provider.sol.prob)
+        if original isa AbstractVector
+            indices = get_saved_state_idxs(get_saved_subsystem(provider.sol))
+            return (u, args...) -> begin
+                data = isempty(indices) ? copy(original) :
+                    remake_buffer(provider.sol, original, indices, u isa Number ? [u] : u)
+                f(data, args...)
+            end
+        end
+    end
+    return (u, args...) -> f(observed_state(provider, u), args...)
+end
+
+function SymbolicIndexingInterface.getsym(sol::AbstractTimeseriesSolution, sym; kwargs...)
+    provider = saved_symbol_provider(sol, false)
+    return invoke(getsym, Tuple{Any, Any}, provider, sym; kwargs...)
 end
 
 for fn in [

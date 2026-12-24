@@ -342,7 +342,7 @@ function (sol::AbstractODESolution)(
         end
     end
     state = ProblemState(; u = sol.interp(t, nothing, deriv, ps, continuity), p = ps, t)
-    return getsym(sol, idxs)(state)
+    return getsym(saved_symbol_provider(sol, true), idxs)(state)
 end
 
 function (sol::AbstractODESolution)(
@@ -368,7 +368,7 @@ function (sol::AbstractODESolution)(
         end
     end
     state = ProblemState(; u = sol.interp(t, nothing, deriv, ps, continuity), p = ps, t)
-    return getsym(sol, idxs)(state)
+    return getsym(saved_symbol_provider(sol, true), idxs)(state)
 end
 
 function (sol::AbstractODESolution)(
@@ -378,7 +378,7 @@ function (sol::AbstractODESolution)(
     symbolic_type(idxs) == NotSymbolic() && error("Incorrect specification of `idxs`")
     error_if_observed_derivative(sol, idxs, deriv)
     p = hasproperty(sol.prob, :p) ? sol.prob.p : nothing
-    getter = getsym(sol, idxs)
+    getter = getsym(saved_symbol_provider(sol, true), idxs)
     if is_parameter_timeseries(sol) == NotTimeseries() || !is_discrete_expression(sol, idxs)
         interp_sol = augment(sol.interp(t, nothing, deriv, p, continuity), sol)
         return DiffEqArray(
@@ -410,7 +410,7 @@ function (sol::AbstractODESolution)(
     end
     error_if_observed_derivative(sol, idxs, deriv)
     p = hasproperty(sol.prob, :p) ? sol.prob.p : nothing
-    getter = getsym(sol, idxs)
+    getter = getsym(saved_symbol_provider(sol, true), idxs)
     if is_parameter_timeseries(sol) == NotTimeseries() || !is_discrete_expression(sol, idxs)
         interp_sol = augment(sol.interp(t, nothing, deriv, p, continuity), sol)
         return DiffEqArray(
