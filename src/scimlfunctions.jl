@@ -3057,6 +3057,9 @@ function (f::SplitFunction)(du, u, p, t)
     end
     tmp = get_tmp(f._func_cache, du)
     invoke_with_despecialized_parameters(f.f1, (tmp, u, p, t))
+    # `du` is the caller's buffer and is reused across calls, so components that `f2`
+    # leaves alone would otherwise accumulate their old values.
+    fill!(du, false)
     invoke_with_despecialized_parameters(f.f2, (du, u, p, t))
     return du .+= tmp
 end
@@ -3114,6 +3117,9 @@ end
 function (f::SplitSDEFunction)(du, u, p, t)
     tmp = get_tmp(f._func_cache, du)
     invoke_with_despecialized_parameters(f.f1, (tmp, u, p, t))
+    # `du` is the caller's buffer and is reused across calls, so components that `f2`
+    # leaves alone would otherwise accumulate their old values.
+    fill!(du, false)
     invoke_with_despecialized_parameters(f.f2, (du, u, p, t))
     return du .+= tmp
 end
@@ -5695,10 +5701,14 @@ ODEInputFunction(f::ODEInputFunction; kwargs...) = f
 
 
 function reconstruct_initialization_data(
-        initdata, initprob, update_initprob!, initprobmap, initprobpmap
+        initdata, initprob, update_initprob!, initprobmap, initprobpmap;
+        is_update_oop = Val(false), initializeprob_du0map = nothing
     )
     if initdata === nothing && initprob !== nothing
-        initdata = OverrideInitData(initprob, update_initprob!, initprobmap, initprobpmap)
+        initdata = OverrideInitData(
+            initprob, update_initprob!, initprobmap, initprobpmap;
+            is_update_oop, initializeprob_du0map
+        )
     end
     return initdata
 end

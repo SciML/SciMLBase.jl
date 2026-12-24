@@ -460,6 +460,10 @@ is instead a mutating function `explictfuns![i](prob.probs[i],sols)` which
 updates the values of prob.probs[i] using the previous solutions `sols[i-1]`
 and below.
 
+`prob.u0` returns `state_values(prob)`. There is no single residual function,
+so `NonlinearProblem(prob)` and `ImmutableNonlinearProblem(prob)` throw an
+`ArgumentError`; `remake(prob; ...)` returns an `SCCNonlinearProblem`.
+
 !!! warning
     For the purposes of differentiation, it's assumed that `explictfuns!` does
     not modify tunable parameters!
@@ -608,23 +612,14 @@ function SCCNonlinearProblem(
 end
 
 function Base.getproperty(prob::SCCNonlinearProblem, name::Symbol)
-    if name == :explictfuns!
+    if name === :u0
+        return state_values(prob)
+    elseif name == :explictfuns!
         return getfield(prob, :explicitfuns!)
     elseif name == :ps
         return ParameterIndexingProxy(prob)
     end
     return getfield(prob, name)
-end
-
-# An `SCCNonlinearProblem` solves as an ordered sequence of block solves, not a
-# single residual, so it has no `u0` and no faithful `NonlinearProblem` conversion.
-function NonlinearProblem(prob::SCCNonlinearProblem)
-    throw(
-        ArgumentError(
-            "an SCCNonlinearProblem cannot be converted to a NonlinearProblem; " *
-                "solve it directly or use its component problems."
-        )
-    )
 end
 
 function SymbolicIndexingInterface.symbolic_container(prob::SCCNonlinearProblem)
@@ -663,6 +658,20 @@ function SymbolicIndexingInterface.set_parameter!(prob::SCCNonlinearProblem, val
     return
 end
 
+function Base.propertynames(prob::SCCNonlinearProblem, private::Bool = false)
+    return (fieldnames(typeof(prob))..., :u0)
+end
+
+# The SCC's `f` is a placeholder holding only the symbolic system, so generic
+# conversions that copy `prob.f`/`prob.u0` would build a problem with no equations.
+function _scc_flat_conversion_error(target)
+    msg = "an SCCNonlinearProblem cannot be converted to $target; " *
+        "solve it directly or use its component problems."
+    throw(ArgumentError(msg))
+end
+
+NonlinearProblem(::SCCNonlinearProblem) = _scc_flat_conversion_error("a NonlinearProblem")
+
 """
     NonlinearAliasSpecifier(;
         alias_p = nothing, alias_f = nothing, alias_u0 = nothing, alias = nothing
@@ -700,6 +709,28 @@ struct NonlinearAliasSpecifier <: AbstractAliasSpecifier
     end
 end
 
+# Julia versions before 1.12 store the keyword names of a `kwargs...` splat in a
+# `Tuple{Symbol, ...}` field of `Base.Pairs`, which is not `isbits`. Moving the names into
+# the type keeps the storage a `Base.Pairs` with the same behavior.
+struct StaticKwargNames{names} end
+
+Base.length(::StaticKwargNames{names}) where {names} = length(names)
+Base.axes(::StaticKwargNames{names}) where {names} = axes(names)
+Base.eltype(::Type{<:StaticKwargNames}) = Symbol
+function Base.iterate(::StaticKwargNames{names}, state...) where {names}
+    return iterate(names, state...)
+end
+Base.last(::StaticKwargNames{names}) where {names} = last(names)
+Base.Iterators.reverse(::StaticKwargNames{names}) where {names} = Iterators.reverse(names)
+Base.keys(::Base.Pairs{Symbol, <:Any, StaticKwargNames{names}}) where {names} = names
+
+isbits_kwargs(kwargs) = kwargs
+function isbits_kwargs(
+        kwargs::Base.Pairs{Symbol, V, <:Tuple{Symbol, Vararg{Symbol}}, <:NamedTuple{names}}
+    ) where {V, names}
+    return Base.Pairs{Symbol, V}(values(kwargs), StaticKwargNames{names}())
+end
+
 """
 $(TYPEDEF)
 
@@ -732,10 +763,11 @@ struct ImmutableNonlinearProblem{uType, iip, P, F, K, PT} <:
                    `NonlinearProblem`. This is not supported.")
         end
         SciMLBase.warn_paramtype(p)
+        _kwargs = isbits_kwargs(kwargs)
         return new{
-            typeof(u0), iip, typeof(p), typeof(f), typeof(kwargs), typeof(problem_type),
+            typeof(u0), iip, typeof(p), typeof(f), typeof(_kwargs), typeof(problem_type),
         }(
-            f, u0, p, problem_type, kwargs
+            f, u0, p, problem_type, _kwargs
         )
     end
 
@@ -769,6 +801,10 @@ Define a `ImmutableNonlinearProblem` problem from `SteadyStateProblem`.
 """
 function ImmutableNonlinearProblem(prob::AbstractNonlinearProblem)
     return ImmutableNonlinearProblem{SciMLBase.isinplace(prob)}(prob.f, prob.u0, prob.p)
+end
+
+function ImmutableNonlinearProblem(::SCCNonlinearProblem)
+    return _scc_flat_conversion_error("an ImmutableNonlinearProblem")
 end
 
 function Base.convert(

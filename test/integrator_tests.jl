@@ -8,7 +8,13 @@ end
 
 SciMLBase.solution_new_retcode(::DummySolution, code) = DummySolution(code)
 
-mutable struct DummyIntegrator{Alg, IIP, U, T} <: SciMLBase.DEIntegrator{Alg, IIP, U, T}
+mutable struct MutableDummySolution
+    const retcode::SciMLBase.ReturnCode.T
+end
+
+SciMLBase.solution_new_retcode(::MutableDummySolution, code) = MutableDummySolution(code)
+
+mutable struct DummyIntegrator{Alg, IIP, U, T, S} <: SciMLBase.DEIntegrator{Alg, IIP, U, T}
     uprev::U
     tprev::T
     u::U
@@ -16,15 +22,15 @@ mutable struct DummyIntegrator{Alg, IIP, U, T} <: SciMLBase.DEIntegrator{Alg, II
     dt::T
     tdir::Any
     tstops::Any
-    sol::DummySolution
+    sol::S
     discontinuity::Bool
     check_code::SciMLBase.ReturnCode.T
     postamble_calls::Int
 
-    function DummyIntegrator()
-        return new{Bool, Bool, Vector{Float64}, Float64}(
+    function DummyIntegrator(sol = DummySolution(ReturnCode.Default))
+        return new{Bool, Bool, Vector{Float64}, Float64, typeof(sol)}(
             [0.0], 0, [0.0], 0, 1, 1, [],
-            DummySolution(ReturnCode.Default), false, ReturnCode.Success, 0
+            sol, false, ReturnCode.Success, 0
         )
     end
 end
@@ -103,4 +109,17 @@ integrator.check_code = ReturnCode.ConvergenceFailure
 let
     integrator = DummyIntegrator()
     @test 0 == @allocated SciMLBase.check_error!(integrator)
+end
+
+@testset "Retain the mutable solution when the return code is unchanged" begin
+    sol = MutableDummySolution(ReturnCode.Success)
+    integrator = DummyIntegrator(sol)
+    @test SciMLBase.check_error!(integrator) === ReturnCode.Success
+    @test integrator.sol === sol
+    @test 0 == @allocated SciMLBase.check_error!(integrator)
+
+    integrator.check_code = ReturnCode.ConvergenceFailure
+    @test SciMLBase.check_error!(integrator) === ReturnCode.ConvergenceFailure
+    @test integrator.sol.retcode === ReturnCode.ConvergenceFailure
+    @test integrator.postamble_calls == 1
 end

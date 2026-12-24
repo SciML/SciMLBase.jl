@@ -15,6 +15,13 @@ breaking symbolic queries.
 - `sol[x]` should use the saved value for a saved symbolic state `x`.
 - `state_values(sol, i)` should reconstruct a full state-like object by starting
   from the problem's original state layout and replacing the saved entries.
+  Unsaved entries in this reconstruction are placeholders. A symbolic query
+  that reads an omitted state raises an `ArgumentError`.
+- Numeric indices select columns in storage order. For example, when a solver
+  stores `[y, x]` and records that order in its saved subsystem, `sol(t; idxs = 1)`
+  returns the value of `y`. Both `sol(t; idxs = x)` and `sol([t])[x][1]` return
+  the value of `x`. Observed functions can read the original state positions
+  of the variables that were saved.
 - Time-series parameters saved from discrete callbacks should be recognized as
   time-series parameters only when that parameter's time series was saved.
 - Saving only time-series parameters is valid; the state `save_idxs` passed to a

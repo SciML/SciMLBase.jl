@@ -8,7 +8,7 @@ Solver-author metadata for override-based initialization.
 [`OverrideInit`](@ref), SciMLBase optionally updates `initializeprob` from the
 current value provider, solves that initialization problem, then maps the
 initialization solution back to the original problem's state and parameter
-objects.
+objects, with an optional map for the initial derivative.
 
 The initialization problem must be a nonlinear-style SciML problem accepted by
 the constructor below, such as `NonlinearProblem`,
@@ -22,7 +22,7 @@ tolerances are required and the mapping hooks are applied directly.
 $(TYPEDFIELDS)
 """
 struct OverrideInitData{
-        IProb, UIProb, IProbMap, IProbPmap, M, OOP <: Union{Val{true}, Val{false}},
+        IProb, UIProb, IProbMap, IProbPmap, M, OOP <: Union{Val{true}, Val{false}}, IProbDu0Map,
     }
     """
     Nonlinear-style SciML problem solved, or directly evaluated for trivial
@@ -65,36 +65,43 @@ struct OverrideInitData{
     `Val(true)` for out-of-place updates.
     """
     is_update_oop::OOP
+    """
+    Optional callable `initializeprob_du0map(nlsol)` that maps the solution of
+    `initializeprob` to the initial derivative of the original problem.
+    """
+    initializeprob_du0map::IProbDu0Map
 
     function OverrideInitData(
             initprob::I, update_initprob!::J, initprobmap::K,
-            initprobpmap::L, metadata::M, is_update_oop::O
-        ) where {I, J, K, L, M, O}
+            initprobpmap::L, metadata::M, is_update_oop::O, initprob_du0map::D = nothing
+        ) where {I, J, K, L, M, O, D}
         @assert initprob isa
             Union{
             SCCNonlinearProblem, ImmutableNonlinearProblem,
             NonlinearProblem, NonlinearLeastSquaresProblem,
             HomotopyProblem,
         }
-        return new{I, J, K, L, M, O}(
-            initprob, update_initprob!, initprobmap, initprobpmap, metadata, is_update_oop
+        return new{I, J, K, L, M, O, D}(
+            initprob, update_initprob!, initprobmap, initprobpmap, metadata, is_update_oop,
+            initprob_du0map
         )
     end
 end
 
 function OverrideInitData(
         initprob, update_initprob!, initprobmap, initprobpmap;
-        metadata = nothing, is_update_oop = Val(false)
+        metadata = nothing, is_update_oop = Val(false), initializeprob_du0map = nothing
     )
     return OverrideInitData(
-        initprob, update_initprob!, initprobmap, initprobpmap, metadata, is_update_oop
+        initprob, update_initprob!, initprobmap, initprobpmap, metadata, is_update_oop,
+        initializeprob_du0map
     )
 end
 
 """
     get_initial_values(prob, valp, f, alg, isinplace; kwargs...)
 
-Return `(u0, p, success)` for the requested initialization algorithm.
+Return `(u0, p, success)` by default for the requested initialization algorithm.
 
 Solver packages call this hook when an initialized problem or integrator needs
 consistent initial state and parameter values before stepping or solving.
@@ -105,12 +112,15 @@ the SciMLFunction associated with `prob`, `alg` is the initialization algorithm,
 and `isinplace` is `Val(true)` when the value provider and SciMLFunction follow
 the in-place convention.
 
-Methods must return the initialized state object, the initialized parameter
+Methods normally return the initialized state object, the initialized parameter
 object, and a boolean indicating whether initialization succeeded. Keyword
 arguments are algorithm-specific: `CheckInit` requires an `abstol` for residual
 checks, while `OverrideInit` can require a NonlinearSolve algorithm and
 tolerances unless the stored [`OverrideInitData`](https://docs.sciml.ai/SciMLBase/stable/interfaces/Init_Solve/) represents a trivial
 initialization problem.
+
+For `OverrideInit`, pass `return_du0 = true` to receive `(du0, u0, p, success)`.
+The first element is `nothing` when initialization data or its derivative map is absent.
 """
 function get_initial_values end
 
@@ -233,6 +243,13 @@ end
     return weighted > 1
 end
 
+function _checkinit_algebraic_rows(M)
+    M == I && return nothing
+    any(x -> all(iszero, x), eachcol(M)) || return nothing
+    rows = [all(iszero, x) for x in eachrow(M)]
+    return any(rows) ? rows : nothing
+end
+
 """
     $(TYPEDSIGNATURES)
 
@@ -255,12 +272,13 @@ function get_initial_values(
     t = current_time(integrator)
     M = f.mass_matrix
 
-    M == I && return u0, p, true
-    algebraic_vars = [all(iszero, x) for x in eachcol(M)]
-    algebraic_eqs = [all(iszero, x) for x in eachrow(M)]
-    (iszero(algebraic_vars) || iszero(algebraic_eqs)) && return u0, p, true
+    algebraic_eqs = _checkinit_algebraic_rows(M)
+    algebraic_eqs === nothing && return u0, p, true
     update_coefficients!(M, u0, p, t)
     tmp = evaluate_f(integrator, prob, f, isinplace, u0, p, t)
+    if tmp isa AbstractArray && !ArrayInterface.fast_scalar_indexing(tmp)
+        algebraic_eqs = copyto!(similar(_vec(tmp), Bool), algebraic_eqs)
+    end
     tmp = ArrayInterface.restructure(tmp, algebraic_eqs .* _vec(tmp))
 
     if exceeds_checkinit_abstol(tmp, abstol, integrator, t)
@@ -306,6 +324,9 @@ Keyword arguments:
     provided to the `OverrideInit` constructor takes priority over this keyword argument.
     If the former is `nothing`, this keyword argument will be used. If it is also not provided,
     an error will be thrown.
+  - `return_du0`: If `true`, return `(du0, u0, p, success)`. The first element
+    is `nothing` when initialization data or its derivative map is absent.
+    Solver callers can install the mapped derivative after successful initialization.
 
 All additional keyword arguments are forwarded to `solve`.
 
@@ -314,13 +335,14 @@ not required. `solve` is also not called.
 """
 function get_initial_values(
         prob, valp, f, alg::OverrideInit,
-        iip::Union{Val{true}, Val{false}}; nlsolve_alg = nothing, abstol = nothing, reltol = nothing, kwargs...
+        iip::Union{Val{true}, Val{false}}; nlsolve_alg = nothing, abstol = nothing,
+        reltol = nothing, return_du0 = false, kwargs...
     )
     u0 = state_values(valp)
     p = parameter_values(valp)
 
     if !has_initialization_data(f)
-        return u0, p, true
+        return return_du0 ? (nothing, u0, p, true) : (u0, p, true)
     end
 
     initdata::OverrideInitData = f.initialization_data
@@ -377,6 +399,11 @@ function get_initial_values(
     # See https://github.com/SciML/ModelingToolkit.jl/pull/3585#issuecomment-2883919162
     u03 = isnothing(initdata.initializeprobmap) ? u0 : u02
     p3 = isnothing(initdata.initializeprobpmap) ? p : p2
+
+    if return_du0
+        du0 = isnothing(initdata.initializeprob_du0map) ? nothing : initdata.initializeprob_du0map(nlsol)
+        return du0, u03, p3, success
+    end
 
     return u03, p3, success
 end
