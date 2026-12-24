@@ -189,70 +189,98 @@ function calculate_ensemble_errors(
         weak_timeseries_errors = false,
         weak_dense_errors = false
     )
-    errors = Dict{Symbol, Vector{eltype(u[1].u[1])}}() #Should add type information
-    error_means = Dict{Symbol, eltype(u[1].u[1])}()
-    error_medians = Dict{Symbol, eltype(u[1].u[1])}()
+    nonempty_u_idx = findfirst(s -> !isempty(s.u), u)
+    T = nonempty_u_idx === nothing ? eltype(eltype(u[1].u)) :
+        eltype(u[nonempty_u_idx].u[1])
+    errors = Dict{Symbol, Vector{T}}() #Should add type information
+    error_means = Dict{Symbol, T}()
+    error_medians = Dict{Symbol, T}()
 
     analyticvoa = u[1].u_analytic isa AbstractVectorOfArray ? true : false
+    has_empty_u = any(s -> isempty(s.u), u)
+    has_empty_analytic = any(
+        s -> analyticvoa ? isempty(s.u_analytic.u) : isempty(s.u_analytic), u
+    )
+    nan_val = convert(T, NaN)
 
-    for k in keys(u[1].errors)
-        errors[k] = [sol.errors[k] for sol in u]
-        error_means[k] = mean(errors[k])
-        error_medians[k] = median(errors[k])
+    nonempty_err_idx = findfirst(s -> !isempty(s.errors), u)
+    if nonempty_err_idx !== nothing
+        for k in keys(u[nonempty_err_idx].errors)
+            errors[k] = [get(sol.errors, k, nan_val) for sol in u]
+            error_means[k] = mean(errors[k])
+            error_medians[k] = median(errors[k])
+        end
     end
     # Now Calculate Weak Errors
-    weak_errors = Dict{Symbol, eltype(u[1].u[1])}()
+    weak_errors = Dict{Symbol, T}()
     # Final
-    m_final = mean([s.u[end] for s in u])
-
-    if analyticvoa
-        m_final_analytic = mean([s.u_analytic.u[end] for s in u])
+    if has_empty_u || has_empty_analytic
+        weak_errors[:weak_final] = nan_val
     else
-        m_final_analytic = mean([s.u_analytic[end] for s in u])
-    end
+        m_final = mean([s.u[end] for s in u])
 
-    res = norm(m_final - m_final_analytic)
-    weak_errors[:weak_final] = res
-    if weak_timeseries_errors
         if analyticvoa
-            ts_weak_errors = [
-                mean([u[j].u[i] - u[j].u_analytic.u[i] for j in 1:length(u)])
-                    for i in 1:length(u[1].u)
-            ]
+            m_final_analytic = mean([s.u_analytic.u[end] for s in u])
         else
-            ts_weak_errors = [
-                mean([u[j].u[i] - u[j].u_analytic[i] for j in 1:length(u)])
-                    for i in 1:length(u[1].u)
-            ]
+            m_final_analytic = mean([s.u_analytic[end] for s in u])
         end
-        ts_l2_errors = [sqrt.(sum(abs2, err) / length(err)) for err in ts_weak_errors]
-        l2_tmp = sqrt(sum(abs2, ts_l2_errors) / length(ts_l2_errors))
-        max_tmp = maximum([maximum(abs.(err)) for err in ts_weak_errors])
-        weak_errors[:weak_l2] = l2_tmp
-        weak_errors[:weak_l∞] = max_tmp
+
+        res = norm(m_final - m_final_analytic)
+        weak_errors[:weak_final] = res
+    end
+    if weak_timeseries_errors
+        if has_empty_u || has_empty_analytic
+            weak_errors[:weak_l2] = nan_val
+            weak_errors[:weak_l∞] = nan_val
+        else
+            if analyticvoa
+                ts_weak_errors = [
+                    mean([u[j].u[i] - u[j].u_analytic.u[i] for j in 1:length(u)])
+                        for i in 1:length(u[1].u)
+                ]
+            else
+                ts_weak_errors = [
+                    mean([u[j].u[i] - u[j].u_analytic[i] for j in 1:length(u)])
+                        for i in 1:length(u[1].u)
+                ]
+            end
+            ts_l2_errors = [sqrt.(sum(abs2, err) / length(err)) for err in ts_weak_errors]
+            l2_tmp = sqrt(sum(abs2, ts_l2_errors) / length(ts_l2_errors))
+            max_tmp = maximum([maximum(abs.(err)) for err in ts_weak_errors])
+            weak_errors[:weak_l2] = l2_tmp
+            weak_errors[:weak_l∞] = max_tmp
+        end
     end
     if weak_dense_errors
-        densetimes = collect(range(u[1].t[1], stop = u[1].t[end], length = 100))
-        u_analytic = [
-            [
-                sol.prob.f.analytic(
-                    sol.prob.u0, sol.prob.p, densetimes[i],
-                    sol.W(densetimes[i])[1]
-                )
-                    for i in eachindex(densetimes)
-            ] for sol in u
-        ]
+        if has_empty_u || any(s -> isempty(s.t), u)
+            weak_errors[:weak_L2] = nan_val
+            weak_errors[:weak_L∞] = nan_val
+        else
+            densetimes = collect(range(u[1].t[1], stop = u[1].t[end], length = 100))
+            u_analytic = [
+                [
+                    sol.prob.f.analytic(
+                        sol.prob.u0, sol.prob.p, densetimes[i],
+                        sol.W(densetimes[i])[1]
+                    )
+                        for i in eachindex(densetimes)
+                ] for sol in u
+            ]
 
-        udense = [u[j](densetimes) for j in 1:length(u)]
-        dense_weak_errors = [
-            mean([udense[j].u[i] - u_analytic[j][i] for j in 1:length(u)])
-                for i in eachindex(densetimes)
-        ]
-        dense_L2_errors = [sqrt.(sum(abs2, err) / length(err)) for err in dense_weak_errors]
-        L2_tmp = sqrt(sum(abs2, dense_L2_errors) / length(dense_L2_errors))
-        max_tmp = maximum([maximum(abs.(err)) for err in dense_weak_errors])
-        weak_errors[:weak_L2] = L2_tmp
-        weak_errors[:weak_L∞] = max_tmp
+            udense = [u[j](densetimes) for j in 1:length(u)]
+            dense_weak_errors = [
+                mean([udense[j].u[i] - u_analytic[j][i] for j in 1:length(u)])
+                    for i in eachindex(densetimes)
+            ]
+            dense_L2_errors = [
+                sqrt.(sum(abs2, err) / length(err))
+                    for err in dense_weak_errors
+            ]
+            L2_tmp = sqrt(sum(abs2, dense_L2_errors) / length(dense_L2_errors))
+            max_tmp = maximum([maximum(abs.(err)) for err in dense_weak_errors])
+            weak_errors[:weak_L2] = L2_tmp
+            weak_errors[:weak_L∞] = max_tmp
+        end
     end
     return EnsembleTestSolution(
         u, errors, weak_errors, error_means, error_medians,
@@ -318,7 +346,7 @@ end
         else
             ci_low = [
                 [
-                    sqrt(sim.v.u[i] / length(sim.num_monte)) .* 1.96
+                    sqrt(sim.v.u[i] / sim.num_monte) .* 1.96
                         for i in 1:length(sim.v)
                 ],
             ]

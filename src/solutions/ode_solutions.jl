@@ -208,6 +208,8 @@ end
 function _hold_discrete(disc_u, disc_t, t::Number)
     idx = searchsortedlast(disc_t, t)
     if idx == firstindex(disc_t) - 1
+        isempty(disc_t) &&
+            error("Cannot access discrete variable at time $t: none of its values were saved")
         error("Cannot access discrete variable at time $t before initial save $(first(disc_t))")
     end
     return disc_u[idx]
@@ -334,7 +336,7 @@ function (sol::AbstractODESolution)(
         end
     end
     state = ProblemState(; u = sol.interp(t, nothing, deriv, ps, continuity), p = ps, t)
-    return getsym(sol, idxs)(state)
+    return getsym(saved_symbol_provider(sol, true), idxs)(state)
 end
 
 function (sol::AbstractODESolution)(
@@ -360,7 +362,7 @@ function (sol::AbstractODESolution)(
         end
     end
     state = ProblemState(; u = sol.interp(t, nothing, deriv, ps, continuity), p = ps, t)
-    return getsym(sol, idxs)(state)
+    return getsym(saved_symbol_provider(sol, true), idxs)(state)
 end
 
 function (sol::AbstractODESolution)(
@@ -370,7 +372,7 @@ function (sol::AbstractODESolution)(
     symbolic_type(idxs) == NotSymbolic() && error("Incorrect specification of `idxs`")
     error_if_observed_derivative(sol, idxs, deriv)
     p = hasproperty(sol.prob, :p) ? sol.prob.p : nothing
-    getter = getsym(sol, idxs)
+    getter = getsym(saved_symbol_provider(sol, true), idxs)
     if is_parameter_timeseries(sol) == NotTimeseries() || !is_discrete_expression(sol, idxs)
         interp_sol = augment(sol.interp(t, nothing, deriv, p, continuity), sol)
         return DiffEqArray(
@@ -402,7 +404,7 @@ function (sol::AbstractODESolution)(
     end
     error_if_observed_derivative(sol, idxs, deriv)
     p = hasproperty(sol.prob, :p) ? sol.prob.p : nothing
-    getter = getsym(sol, idxs)
+    getter = getsym(saved_symbol_provider(sol, true), idxs)
     if is_parameter_timeseries(sol) == NotTimeseries() || !is_discrete_expression(sol, idxs)
         interp_sol = augment(sol.interp(t, nothing, deriv, p, continuity), sol)
         return DiffEqArray(

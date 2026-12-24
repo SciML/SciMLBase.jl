@@ -371,17 +371,107 @@ end
     @test sccprob isa SCCNonlinearProblem{SVector{3, Float64}}
     @test state_values(sccprob) isa SVector{3, Float64}
     @test sccprob.p === prob1.p === prob2.p === prob3.p
-
-    # `SCCNonlinearProblem` has no `u0` field, so normalizing an already-SCC
-    # problem through `NonlinearProblem` must not fall through to the generic
-    # `AbstractNonlinearProblem` method (which assumes `.u0` exists and throws an
-    # opaque `FieldError`); it should raise a clear, dedicated error instead.
-    @test_throws ArgumentError NonlinearProblem(sccprob)
+    @test sccprob.u0 === SA[1.0, 0.0, 1.0]
 
     sccprob2 = @inferred remake(sccprob; u0 = SA[2.0, 1.0, 2.0])
     @test !SciMLBase.isinplace(sccprob2)
     @test sccprob2 isa SCCNonlinearProblem{SVector{3, Float64}}
     @test state_values(sccprob2) isa SVector{3, Float64}
+    @test sccprob2.u0 === SA[2.0, 1.0, 2.0]
+
+    @test_throws ArgumentError NonlinearProblem(sccprob)
+    @test_throws ArgumentError SciMLBase.ImmutableNonlinearProblem(sccprob)
+end
+
+@testset "SCCNonlinearProblem u0 property and flat conversions" begin
+    f(u, p) = u .- p
+    p = [3.0]
+    sccprob = SCCNonlinearProblem(
+        (NonlinearProblem(f, [1.0, 2.0], p), NonlinearProblem(f, [4.0], p)),
+        (Returns(nothing), Returns(nothing)), p, true
+    )
+    @test hasproperty(sccprob, :u0)
+    @test sccprob.u0 == [1.0, 2.0, 4.0]
+    @test sccprob.u0 !== sccprob.u0
+    sccprob.u0 .= 0.0
+    @test sccprob.u0 == [1.0, 2.0, 4.0]
+    set_state!(sccprob, 5.0, 3)
+    @test sccprob.u0 == [1.0, 2.0, 5.0]
+    @test sccprob.probs[2].u0 == [5.0]
+
+    @test_throws ArgumentError NonlinearProblem(sccprob)
+    @test_throws ArgumentError SciMLBase.ImmutableNonlinearProblem(sccprob)
+
+    sccprob2 = remake(sccprob; u0 = [7.0, 8.0, 9.0])
+    @test sccprob2 isa SCCNonlinearProblem
+    @test sccprob2.u0 == [7.0, 8.0, 9.0]
+    @test sccprob2.probs[1].u0 == [7.0, 8.0]
+
+    nlprob = NonlinearProblem(f, [1.0], p)
+    @test NonlinearProblem(SciMLBase.ImmutableNonlinearProblem(nlprob)).u0 == [1.0]
+
+    linprob = LinearProblem([2.0;;], [4.0])
+    linscc = SCCNonlinearProblem((linprob,), (Returns(nothing),))
+    @test linscc.u0 === nothing
+    @test_throws ArgumentError NonlinearProblem(linscc)
+end
+
+struct SCCObservedSystem{C}
+    cache::C
+end
+SymbolicIndexingInterface.symbolic_container(sys::SCCObservedSystem) = sys.cache
+SymbolicIndexingInterface.is_observed(::SCCObservedSystem, sym) = sym == :(3p)
+SymbolicIndexingInterface.observed(::SCCObservedSystem, ::Expr) = (u, p) -> 3p[1]
+
+@testset "SCC full-system symbolic access" begin
+    p = [2.0]
+    nonlinear = NonlinearProblem((u, p) -> u .- p, [7.0, 8.0], p)
+    linear = LinearProblem([2.0;;], [4.0], p)
+    blocks = (nonlinear, linear)
+    funs = (Returns(nothing), Returns(nothing))
+    prob = SCCNonlinearProblem(blocks, funs, p, true; sys = SymbolCache([:x, :y, :l], [:p]))
+    @test prob[:x] == 7.0
+    @test getsym(prob, :(2x))(prob) == 14.0
+    prob[:x] = 99.0
+    @test nonlinear.u0 == [99.0, 8.0]
+    sys = SCCObservedSystem(SymbolCache([:x, :y, :l], [:p]))
+    observed_prob = SCCNonlinearProblem(blocks, funs, p, true; sys)
+    @test getsym(observed_prob, :(3p))(observed_prob) == 6.0
+end
+
+struct SCCLinearTestSys{C}
+    cache::C
+end
+SymbolicIndexingInterface.symbolic_container(sys::SCCLinearTestSys) = sys.cache
+function SciMLBase.get_new_A_b(::SCCLinearTestSys, f, p, A, b; kwargs...)
+    A .= p[1]
+    return A, b
+end
+
+@testset "SCCNonlinearProblem remake with guess-less blocks in a Vector" begin
+    p = [1.0]
+    f = SciMLBase.SymbolicLinearInterface(;
+        update_Ab = nothing, sys = SCCLinearTestSys(SymbolCache([:x], [:k])),
+        observed = nothing, metadata = nothing
+    )
+    lin = LinearProblem([1.0;;], [4.0], p; f)
+    prob = SCCNonlinearProblem([lin], [Returns(nothing)], p, true)
+
+    remade = remake(prob; p = [2.0])
+    @test typeof(remade.probs) == typeof(prob.probs)
+    @test remade.probs[1].p === remade.p
+    @test remade.probs[1].A == [2.0;;]
+    @test lin.A == [1.0;;]
+    @test state_values(remake(prob; u0 = [3.0])) === nothing
+
+    unaliased = SCCNonlinearProblem([lin], [Returns(nothing)], p, false)
+    @test remake(unaliased; u0 = [3.0]).probs[1] === lin
+
+    nl = NonlinearProblem((u, p) -> u .- p, [1.0], p)
+    mixed = SCCNonlinearProblem([lin, nl], [Returns(nothing), Returns(nothing)], p, true)
+    remade = remake(mixed; u0 = [7.0], p = [5.0])
+    @test map(state_values, remade.probs) == [nothing, [7.0]]
+    @test all(block -> block.p === remade.p, remade.probs)
 end
 
 @testset "SCCNonlinearProblem remake preserves Vector container eltype" begin
@@ -550,4 +640,56 @@ end
     prob2 = remake(prob; p = 3.0)
     @test prob2.kwargs[:precondition] === G
     @test prob2.kwargs[:postcondition] === H
+end
+
+@testset "Split and dynamical constructors follow iip" begin
+    f1(u, p, t) = -u
+    f1(du, u, p, t) = (du .= -u; nothing)
+    f2(u, p, t) = 0.5u
+    g(u, p, t) = 0.1u
+    u = [1.0]
+
+    @test !isinplace(SplitFunction{false}(f1, f2).f1)
+    sf = SplitSDEFunction{false}(f1, f2, g)
+    @test !isinplace(sf.f1)
+    @test sf(u, nothing, 0.0) == [-0.5]
+
+    kw = (;
+        mass_matrix = nothing, _func_cache = nothing, analytic = nothing, tgrad = nothing,
+        jac = nothing, jvp = :jvp, vjp = :vjp, jac_prototype = :jac_prototype,
+        sparsity = :sparsity, Wfact = nothing, Wfact_t = nothing, paramjac = nothing,
+        observed = nothing, colorvec = nothing, sys = nothing,
+    )
+    sf = SplitSDEFunction(; f1 = (u, p, t) -> -u, f2, g, kw...)
+    df = DynamicalSDEFunction(; f1 = (v, u, p, t) -> -u, f2 = (v, u, p, t) -> v, g, kw...)
+    @test sf isa SplitSDEFunction{false, SciMLBase.FullSpecialize}
+    @test df isa DynamicalSDEFunction{false, SciMLBase.FullSpecialize}
+    @test sf(u, nothing, 0.0) == [-0.5]
+    @test !isinplace(df.f1)
+    for fn in (sf, df), name in (:jvp, :vjp, :jac_prototype, :sparsity)
+        @test getfield(fn, name) === name
+    end
+
+    @test SplitFunction{false}(SplitFunction(f2, f2), f2) isa SplitFunction{false}
+    fv(u, p, t, args...) = -2u
+    prob = SplitODEProblem(fv, f2, [2.0], (0.0, 1.0))
+    @test !isinplace(prob)
+    @test prob.f([2.0], nothing, 0.0) == [-3.0]
+
+    g!(du, u, p, t) = (du .= 0.1u; nothing)
+    sf1 = SDEFunction{false}(f1, g)
+    sf2 = SDEFunction{false}(f2, g)
+    df1 = SDEFunction{false}((v, u, p, t) -> -u, g)
+    df2 = SDEFunction{false}((v, u, p, t) -> v, g)
+    tspan = (0.0, 1.0)
+    @test SplitSDEProblem(sf1, sf2, g, u, tspan) isa SDEProblem
+    @test DynamicalSDEProblem(df1, df2, g, u, u, tspan) isa SDEProblem
+    for build in (
+            () -> SplitSDEProblem(sf1, sf2, g!, u, tspan),
+            () -> DynamicalSDEProblem(df1, df2, g!, u, u, tspan),
+            () -> SplitSDEFunction(; f1 = sf1, f2 = sf2, g = g!, kw...),
+            () -> DynamicalSDEFunction(; f1 = df1, f2 = df2, g = g!, kw...),
+        )
+        @test_throws SciMLBase.NonconformingFunctionsError build()
+    end
 end
