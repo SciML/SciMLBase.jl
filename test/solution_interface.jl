@@ -221,6 +221,27 @@ end
     end
 end
 
+@testset "Only the later clock has a buffer on this span" for (a, b) in ((1, 2), (:event, 2))
+    clocks = Dict(
+        :p => SymbolicIndexingInterface.ParameterTimeseriesIndex(a, 1),
+        :q => SymbolicIndexingInterface.ParameterTimeseriesIndex(b, 1)
+    )
+    sys = NamedClockProvider(
+        SymbolCache([:x, :y], [:p, :q], :t; timeseries_parameters = clocks),
+        buffers -> (; buffers.other)
+    )
+    f = ODEFunction((u, p, t) -> u; sys)
+    prob = ODEProblem(f, [3.0, 4.0], (1.0, 2.0), zeros(3))
+    for saved in (nothing, [2], [:y, :q])
+        _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, saved)
+        states = saved === nothing ? [[3.0, 4.0], [3.0, 5.0]] : [[4.0], [5.0]]
+        sol = SciMLBase.build_solution(prob, nothing, [1.0, 2.0], states; saved_subsystem = ss)
+        @test collect(eachindex(SciMLBase.interpolation_history(sol))) == [:other]
+        @test sol(1.0; idxs = :p) == 0.0
+        @test sol(1.0; idxs = :q) == 11.0
+    end
+end
+
 struct ForwardedProblem{P, D} <: SciMLBase.AbstractODESolution{Float64, 2, Vector{Vector{Float64}}}
     wrapped::P
     discretes::D

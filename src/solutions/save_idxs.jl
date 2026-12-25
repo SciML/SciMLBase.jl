@@ -487,18 +487,21 @@ function resolve_named_clocks(sys, history)
         end
     end
     numbered = named = false
+    aligned = true
     for sym in syms
         idx = timeseries_parameter_index(sys, sym)
         idx === nothing && continue
         key = idx.timeseries_idx
         if key isa Integer && !(key isa Bool)
-            # A clock can be inactive on this time span and have no buffer.
             numbered = true
-            checkbounds(Bool, ids, key) && (ids[key] = key)
+            # A clock can be inactive on this time span and have no buffer.
+            # Then the position of a buffer need not be its clock number.
+            checkbounds(Bool, ids, key) ? (ids[key] = key) : (aligned = false)
         elseif key isa Symbol
             named = true
         end
     end
+    aligned || return history
     # A positional provider can also have internal partitions with no
     # matching symbolic parameter. Keep their positional update keys.
     if numbered && !named
@@ -574,6 +577,13 @@ function saved_parameter_values(ss, tsidx, original)
     return toaw
 end
 
+function declares_timeseries(sys, tsidx)
+    return any(parameter_symbols(sys)) do sym
+        idx = timeseries_parameter_index(sys, sym)
+        idx !== nothing && isequal(idx.timeseries_idx, tsidx)
+    end
+end
+
 function SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
         sswf::SavedSubsystemWithFallback, ps, args...
     )
@@ -586,9 +596,15 @@ function SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
             ps = with_updated_parameter_timeseries_values(sswf.fallback, ps, tsidx => val)
             continue
         end
-        ss.partition_count === nothing && continue
-        cnt = get(ss.partition_count, tsidx, 0)
-        cnt == 0 && continue
+        cnt = ss.partition_count === nothing ? 0 : get(ss.partition_count, tsidx, 0)
+        if cnt == 0
+            # A buffer under a name that is not a declared clock holds the
+            # provider's full values and is updated by the provider itself.
+            if !declares_timeseries(sswf.fallback, tsidx)
+                ps = with_updated_parameter_timeseries_values(sswf.fallback, ps, tsidx => val)
+            end
+            continue
+        end
 
         # now we know val isa TupleOfArraysWrapper
         for idx in ss.indexes_in_partition[tsidx]
