@@ -19,6 +19,7 @@ function __init__()
     solution_wrapper_types[] = pyexec(
         SolutionWrapperTypes,
         """
+        from copy import copy as _copy
         from juliacall import AnyValue, ArrayValue, ValueBase, VectorValue
 
         def solution_wrapper(base):
@@ -33,6 +34,10 @@ function __init__()
                         # Julia's symbolic indexing uses the original indices, including the time index.
                         return AnyValue.__getitem__(self, key)
                     return base.__getitem__(self, key)
+
+                def __copy__(self):
+                    # Let the standard wrapper copy the Julia solution before rewrapping it.
+                    return _wrap_solution(_copy(_wrap_solution(base, self)))
 
                 def __reduce__(self):
                     # Store a standard JuliaCall wrapper and rewrap it when unpickling.
