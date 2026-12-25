@@ -1594,6 +1594,8 @@ end
             subprob = remake(subprob; u0 = _u0)
         end
         offset += N
+    elseif parameters_alias
+        subprob = remake(subprob; p = newp)
     end
 
     return (
@@ -1613,7 +1615,10 @@ end
     )
 
 Remake the given `SCCNonlinearProblem`. `u0` is the state vector for the entire problem,
-which will be chunked appropriately and used to `remake` the individual subproblems. `p`
+which will be chunked appropriately and used to `remake` the individual subproblems.
+Subproblems without an initial guess consume no entries of the compact `u0` (see the state
+layout in [`SCCNonlinearProblem`](@ref)). A `u0` with an entry for every unknown, such as a
+solution's `u`, is also accepted and its entries for those subproblems are ignored. `p`
 is the parameter object for `prob`. If `parameters_alias`, the same parameter object will be
 used to `remake` the individual subproblems. Otherwise if `p !== missing`, this function will
 error and require that `probs` be specified. `probs` is the collection of subproblems. Even if
@@ -1645,7 +1650,9 @@ function remake(
         sys = prob.f.sys
     end
     if u0 !== missing || p !== missing && parameters_alias === Val(true)
-        probs = scc_update_subproblems(probs, newu0, newp, parameters_alias)
+        guesses = _scc_all_guessed(probs) ? newu0 :
+            _scc_compact_state(_scc_state_layout(probs), newu0)
+        probs = scc_update_subproblems(probs, guesses, newp, parameters_alias)
     end
     f = coalesce(f, prob.f)
     f = remake(f; sys)

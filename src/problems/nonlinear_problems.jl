@@ -464,6 +464,20 @@ and below.
 so `NonlinearProblem(prob)` and `ImmutableNonlinearProblem(prob)` throw an
 `ArgumentError`; `remake(prob; ...)` returns an `SCCNonlinearProblem`.
 
+## State layout
+
+A block may have no initial guess, such as a `LinearProblem` without `u0`.
+`prob.u0` is compact: it concatenates the guesses of the blocks which have one, in
+block order, and is `nothing` if no block does.
+
+State indices, whether symbolic or integer, number the unknowns of every block in
+block order. This is the order of the index provider `sys` and of a solution's `u`.
+`prob[sym]`, `setsym`, `setsym_oop` and symbolic `u0` maps in `remake` translate
+these indices to the compact state. A variable of a block without a guess reads as
+`nothing`, and assigning it a value throws an `ArgumentError`. Build accessors for
+observed expressions from the problem, as in `getsym(prob, expr)`: an accessor built
+from `sys` alone is given the compact state without translation.
+
 !!! warning
     For the purposes of differentiation, it's assumed that `explictfuns!` does
     not modify tunable parameters!
@@ -572,28 +586,96 @@ mutable struct SCCNonlinearProblem{
             probs::P, funs::E, f::F, pobj::Par,
             alias::Palias
         ) where {P, E, F <: NonlinearFunction, Par, Palias}
-        init = state_values(first(probs))
-        has_no_u0 = init === nothing
-        if has_no_u0
-            # In this case, all of `probs` are `LinearProblem`
-            @assert first(probs) isa LinearProblem
-            init = first(probs).A
-        end
-        init = _scc_empty_state(init)
-        if has_no_u0
-            uType = Nothing
-        else
-            u0 = mapreduce(
-                state_values, vcat, probs; init
-            )
-            uType = typeof(u0)
-        end
+        uType = typeof(_scc_state_values(probs))
         return new{uType, false, P, E, F, Par, Palias}(probs, funs, f, pobj, alias)
     end
 end
 
 _scc_empty_state(init) = similar(init, 0)
 _scc_empty_state(init::SVector) = SVector{0, eltype(init)}()
+
+_scc_vcat(u, v) = vcat(u, v)
+_scc_vcat(u, ::Nothing) = u
+
+function _scc_state_values(probs)
+    init = state_values(first(probs))
+    if init === nothing
+        i = findfirst(prob -> state_values(prob) !== nothing, probs)
+        i === nothing && return nothing
+        init = state_values(probs[i])
+    end
+    return mapreduce(state_values, _scc_vcat, probs; init = _scc_empty_state(init))
+end
+
+function _scc_block_width(prob)
+    u = state_values(prob)
+    u === nothing || return length(u)
+    return prob isa LinearProblem ? size(prob.A, 2) : 0
+end
+
+# The block holding full-system state index `idx`, and the index within that block
+function _scc_locate_state(probs, idx::Integer)
+    local_idx = idx
+    for block in probs
+        width = _scc_block_width(block)
+        1 <= local_idx <= width && return block, local_idx
+        local_idx -= width
+    end
+    throw(BoundsError(probs, idx))
+end
+
+# Checked before building a layout: that mutates, which reverse-mode AD of `remake`
+# on a problem whose blocks all have guesses must not encounter.
+_scc_all_guessed(probs) = all(prob -> state_values(prob) !== nothing, probs)
+
+# `kept` lists the full-system state indices present in the compact state
+function _scc_state_layout(probs)
+    kept = Int[]
+    n = 0
+    for block in probs
+        width = _scc_block_width(block)
+        state_values(block) === nothing || append!(kept, (n + 1):(n + width))
+        n += width
+    end
+    return (; kept, n)
+end
+
+_scc_is_compact(layout, u) = u !== nothing && length(u) == length(layout.kept) < layout.n
+
+function _scc_full_state(layout, u, fillval)
+    full = Vector{Union{typeof(fillval), eltype(u)}}(undef, layout.n)
+    fill!(full, fillval)
+    full[layout.kept] = u
+    return full
+end
+
+# Drop the entries of a full-system state which have no place in the compact state
+function _scc_compact_state(layout, u)
+    (u !== nothing && length(layout.kept) < length(u) == layout.n) || return u
+    compact = u[layout.kept]
+    return u isa SVector ? SVector{length(compact)}(compact) : compact
+end
+
+function _scc_state_indices(indp, sym)
+    if symbolic_type(sym) === NotSymbolic()
+        sym isa Union{Tuple, AbstractArray} &&
+            return mapreduce(s -> _scc_state_indices(indp, s), vcat, sym; init = Int[])
+        return sym isa Integer ? Int[sym] : Int[]
+    end
+    if is_variable(indp, sym)
+        idx = variable_index(indp, sym)
+        return idx isa AbstractArray ? Int[idx...] : Int[idx]
+    end
+    symbolic_type(sym) === ArraySymbolic() && !is_parameter(indp, sym) &&
+        return _scc_state_indices(indp, collect(sym))
+    return Int[]
+end
+
+function _scc_missing_guess_error(sym)
+    msg = "cannot set the initial guess of $sym: it belongs to a block of the " *
+        "SCCNonlinearProblem which has no initial guess."
+    throw(ArgumentError(msg))
+end
 
 function SCCNonlinearProblem(
         probs, explicitfuns!, parameter_object = nothing,
@@ -632,18 +714,97 @@ function SymbolicIndexingInterface.state_values(prob::SCCNonlinearProblem{Nothin
     return nothing
 end
 function SymbolicIndexingInterface.state_values(prob::SCCNonlinearProblem{T}) where {T}
-    init = state_values(first(prob.probs))
-    init = _scc_empty_state(init)
-    return mapreduce(state_values, vcat, prob.probs; init)::T
+    return _scc_state_values(prob.probs)::T
 end
 
-function SymbolicIndexingInterface.set_state!(prob::SCCNonlinearProblem, val, idx)
-    for scc in prob.probs
-        svals = state_values(scc)
-        checkbounds(Bool, svals, idx) && return set_state!(scc, val, idx)
-        idx -= length(svals)
+function SymbolicIndexingInterface.state_values(prob::SCCNonlinearProblem, idx::Integer)
+    block, i = _scc_locate_state(prob.probs, idx)
+    u = state_values(block)
+    return u === nothing ? nothing : u[i]
+end
+function SymbolicIndexingInterface.state_values(
+        prob::SCCNonlinearProblem, idxs::AbstractArray{<:Signed}
+    )
+    return map(idx -> state_values(prob, idx), idxs)
+end
+
+function SymbolicIndexingInterface.set_state!(prob::SCCNonlinearProblem, val, idx::Integer)
+    block, i = _scc_locate_state(prob.probs, idx)
+    state_values(block) === nothing || return set_state!(block, val, i)
+    val === nothing || _scc_missing_guess_error("state index $idx")
+    return nothing
+end
+function SymbolicIndexingInterface.set_state!(
+        prob::SCCNonlinearProblem, vals, idxs::AbstractArray{<:Signed}
+    )
+    length(vals) == length(idxs) ||
+        throw(DimensionMismatch("got $(length(vals)) values for $(length(idxs)) states"))
+    foreach((val, idx) -> set_state!(prob, val, idx), vals, idxs)
+    return nothing
+end
+
+# Observed functions index the full-system state
+struct SCCObservedFunction{F, L}
+    observed::F
+    layout::L
+end
+function _scc_observed_state(o::SCCObservedFunction, u)
+    return _scc_is_compact(o.layout, u) ? _scc_full_state(o.layout, u, nothing) : u
+end
+(o::SCCObservedFunction)(u, p) = o.observed(_scc_observed_state(o, u), p)
+(o::SCCObservedFunction)(out, u, p) = o.observed(out, _scc_observed_state(o, u), p)
+
+function SymbolicIndexingInterface.observed(prob::SCCNonlinearProblem, sym)
+    obs = SymbolicIndexingInterface.observed(prob.f, sym)
+    _scc_all_guessed(prob.probs) && return obs
+    return SCCObservedFunction(obs, _scc_state_layout(prob.probs))
+end
+
+struct SCCOOPSetter{F, L}
+    setter::F
+    layout::L
+    state_indices::Vector{Int}
+end
+function (s::SCCOOPSetter)(valp, val)
+    u = state_values(valp)
+    _scc_is_compact(s.layout, u) || return s.setter(valp, val)
+    all(in(s.layout.kept), s.state_indices) ||
+        _scc_missing_guess_error("state indices $(s.state_indices)")
+    full = _scc_full_state(s.layout, u, zero(eltype(u)))
+    newu, newp = s.setter(ProblemState(; u = full, p = parameter_values(valp)), val)
+    return _scc_compact_state(s.layout, newu), newp
+end
+
+function SymbolicIndexingInterface.setsym_oop(prob::SCCNonlinearProblem, sym)
+    setter = setsym_oop(prob.f, sym)
+    _scc_all_guessed(prob.probs) && return setter
+    layout = _scc_state_layout(prob.probs)
+    return SCCOOPSetter(setter, layout, _scc_state_indices(prob.f, sym))
+end
+
+# Symbolic `u0` maps in `remake`. The same function remakes parameter buffers.
+function SymbolicIndexingInterface.remake_buffer(
+        prob::SCCNonlinearProblem, oldbuffer::AbstractArray, idxs, vals
+    )
+    if _scc_all_guessed(prob.probs) || !any(k -> is_variable(prob.f, k), idxs)
+        return remake_buffer(prob.f, oldbuffer, idxs, vals)
     end
-    throw(BoundsError(state_values(prob), idx))
+    layout = _scc_state_layout(prob.probs)
+    _scc_is_compact(layout, oldbuffer) ||
+        return remake_buffer(prob.f, oldbuffer, idxs, vals)
+    syms = Any[]
+    symvals = Any[]
+    for (sym, val) in zip(idxs, vals)
+        if all(in(layout.kept), _scc_state_indices(prob.f, sym))
+            push!(syms, sym)
+            push!(symvals, val)
+        elseif !(val === nothing || val isa AbstractArray && all(isnothing, val))
+            _scc_missing_guess_error(sym)
+        end
+    end
+    isempty(syms) && return copy(oldbuffer)
+    full = _scc_full_state(layout, oldbuffer, zero(eltype(oldbuffer)))
+    return _scc_compact_state(layout, remake_buffer(prob.f, full, syms, symvals))
 end
 
 function SymbolicIndexingInterface.set_parameter!(prob::SCCNonlinearProblem, val, idx)
