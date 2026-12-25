@@ -15,6 +15,12 @@ function activate_downstream_env()
     return Pkg.instantiate()
 end
 
+function activate_downstream_ad_env()
+    Pkg.activate("downstream_ad")
+    Pkg.develop(PackageSpec(path = dirname(@__DIR__)))
+    return Pkg.instantiate()
+end
+
 function activate_python_env()
     Pkg.activate("python")
     Pkg.develop(PackageSpec(path = dirname(@__DIR__)))
@@ -216,7 +222,7 @@ run_tests(;
         end,
         "DownstreamAD" => function ()
             return if !is_APPVEYOR
-                activate_downstream_env()
+                activate_downstream_ad_env()
                 @time @safetestset "Autodiff Remake" begin
                     include("downstream/remake_autodiff.jl")
                 end
@@ -234,6 +240,9 @@ run_tests(;
                 end
                 @time @safetestset "Symbolic solution getindex adjoints" begin
                     include("downstream/symbolic_getindex_zygote.jl")
+                end
+                @time @safetestset "Adjoints" begin
+                    include("downstream/adjoints.jl")
                 end
             end
         end,
@@ -255,9 +264,6 @@ run_tests(;
                 end
                 @time @safetestset "Problem Indexing" begin
                     include("downstream/problem_interface.jl")
-                end
-                @time @safetestset "Adjoints" begin
-                    include("downstream/adjoints.jl")
                 end
                 @time @safetestset "ModelingToolkit Remake" begin
                     include("downstream/modelingtoolkit_remake.jl")
@@ -284,6 +290,7 @@ run_tests(;
     end,
     all = ["Core"],
     umbrellas = Dict(
-        "SymbolicIndexingInterface" => ["SII_Remake", "SII_Downstream"],
+        # SII_Remake runs remake_tests.jl, which is already part of Core.
+        "SymbolicIndexingInterface" => ["SII_Downstream"],
     ),
 )

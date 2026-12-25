@@ -10,6 +10,8 @@ updates:
       - "/"
       - "/docs"
       - "/test"
+      - "/test/downstream"
+      - "/test/downstream_ad"
       - "/test/qa"
     schedule:
       interval: "daily"
