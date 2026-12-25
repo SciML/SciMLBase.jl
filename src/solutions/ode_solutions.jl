@@ -325,6 +325,13 @@ function (sol::AbstractODESolution)(
 end
 
 function (sol::AbstractODESolution)(
+        t::Number, ::Type{deriv}, idxs::Tuple,
+        continuity
+    ) where {deriv}
+    return sol(t, deriv, collect(idxs), continuity)
+end
+
+function (sol::AbstractODESolution)(
         t::Number, ::Type{deriv}, idxs,
         continuity
     ) where {deriv}
@@ -371,6 +378,13 @@ function (sol::AbstractODESolution)(
     end
     state = ProblemState(; u = sol.interp(t, nothing, deriv, ps, continuity), p = ps, t)
     return getsym(saved_symbol_provider(sol, true), idxs)(state)
+end
+
+function (sol::AbstractODESolution)(
+        t::AbstractVector{<:Number}, ::Type{deriv}, idxs::Tuple,
+        continuity
+    ) where {deriv}
+    return sol(t, deriv, collect(idxs), continuity)
 end
 
 function (sol::AbstractODESolution)(

@@ -446,12 +446,16 @@ end
         @test collect(sol3[t]) ≈ sol3.t
         @test collect(sol3[t, 1:5]) ≈ sol3.t[1:5]
         @test sol(0.0:1.0:10.0, idxs = [Y, 1]) isa RecursiveArrayTools.DiffEqArray
+        @test sol(0.0:1.0:10.0, idxs = (X, Y)).u ≈ sol3.u
 
         sol4 = sol(0.1, idxs = [X, Y])
         @test sol4 isa Vector
         @test length(sol4) == 2
         @test first(sol4) isa Real
         @test sol(0.1, idxs = [Y, 1]) isa Vector{<:Real}
+        @test sol(0.1, idxs = (X, Y)) ≈ sol4
+        @test sol(0.1, idxs = (osys.X, osys.Y)) ≈ sol4
+        @test sol(0.1, idxs = (:X, :Y)) ≈ sol4
 
         sol5 = sol(0.0:1.0:10.0, idxs = X)
         @test sol5.u isa Vector
