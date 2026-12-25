@@ -22,8 +22,9 @@ end
 @testset "compile-time traits" begin
     @test only(Base.return_types(fold_kwargs, Tuple{typeof(prob)})) === Int
     @test only(Base.return_types(fold_parameterless_type, Tuple{typeof(prob)})) === Int
+    # Julia 1.14 represents the exact type of a type object with Core.TypeEgal.
     @test only(Base.return_types(remaker_of, Tuple{typeof(prob)})) ===
-        Type{ODEProblem{true}}
+        Core.Typeof(ODEProblem{true})
     @test isconcretetype(only(Base.return_types(remake, Tuple{typeof(prob)})))
 end
 
