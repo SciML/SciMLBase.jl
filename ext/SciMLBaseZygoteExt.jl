@@ -253,6 +253,22 @@ end
     VA[sym, :], ODESolution_getindex_colon_pullback
 end
 
+# Field access on `NonlinearSolution` produces a full-width `NamedTuple` cotangent.
+# Returning a bare state array from indexing makes `Zygote.accum` fail when the
+# same solution is also read through a field such as `sol.resid`.
+function nonlinear_solution_index_cotangent(VA, Δu)
+    return (; Zygote.nt_nothing(VA)..., u = Δu)
+end
+
+function scatter_nonlinear_state_cotangent(VA, i, Δ)
+    u = state_values(VA)
+    Δu = similar(u)
+    fill!(Δu, zero(eltype(Δu)))
+    v = view(Δu, i, ntuple(_ -> :, ndims(Δu) - 1)...)
+    copyto!(v, Δ)
+    return Δu
+end
+
 @adjoint function Base.getindex(VA::SciMLBase.AbstractNonlinearSolution, sym)
     function NonlinearSolution_getindex_pullback(Δ)
         i = symbolic_type(sym) != NotSymbolic() ? variable_index(VA, sym) : sym
@@ -268,13 +284,9 @@ end
         elseif i === nothing
             throw(error("Zygote AD of purely-symbolic slicing for observed quantities is not yet supported. Work around this by using `A[sym,i]` to access each element sequentially in the function being differentiated."))
         elseif i isa Int && VA.u isa Number
-            (Δ, nothing)
+            (nonlinear_solution_index_cotangent(VA, Δ), nothing)
         else
-            VA = recursivecopy(VA)
-            recursivefill!(VA, zero(eltype(VA)))
-            v = view(VA, i, ntuple(_ -> :, ndims(VA) - 1)...)
-            copyto!(v, Δ)
-            (VA, nothing)
+            (nonlinear_solution_index_cotangent(VA, scatter_nonlinear_state_cotangent(VA, i, Δ)), nothing)
         end
     end
     VA[sym], NonlinearSolution_getindex_pullback
