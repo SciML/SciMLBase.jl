@@ -1,6 +1,6 @@
 module SciMLBasePythonCallExt
 
-using PythonCall: Py, PyList, pyimport, pyconvert, pyisinstance, pybuiltins
+using PythonCall: PythonCall, Py, PyList, pyimport, pyconvert, pyisinstance, pybuiltins
 using SciMLBase: SciMLBase
 
 # SciML uses a function's arity (number of arguments) to determine if it operates in place.
@@ -30,5 +30,11 @@ end
 
 SciMLBase.prepare_initial_state(u0::Union{Py, PyList}) = _pyconvert(u0)
 SciMLBase.prepare_function(f::Py) = _pyconvert ∘ f
+
+# Solutions are `AbstractArray`s, but PythonCall's array wrapper only accepts integer
+# indices. Wrap them as generic objects so that symbolic indexing works.
+function PythonCall.pyjltype(sol::SciMLBase.AbstractTimeseriesSolution)
+    return invoke(PythonCall.pyjltype, Tuple{Any}, sol)
+end
 
 end
