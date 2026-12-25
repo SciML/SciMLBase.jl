@@ -1071,8 +1071,8 @@ end
         @test getter(integ) == val
     end
 
-    xinterp = sol(0.1:0.1:0.3, idxs = x).u
-    xinterp2 = sol(sol.discretes.collection[2].t[2:4], idxs = x).u
+    xinterp = sol(0.1:0.1:0.3; idxs = x, continuity = :right).u
+    xinterp2 = sol(sol.discretes.collection[2].t[2:4]; idxs = x, continuity = :right).u
     ud1interp = ud1val[2:4]
     ud2interp = ud2val[2:4]
 
@@ -1088,7 +1088,7 @@ end
             ([x, ud2], c2[2], [xinterp2[1], ud2interp[1]]),
             ([x, ud2], c2[2:4], vcat.(xinterp2, ud2interp)),
         ]
-        res = sol(t, idxs = sym)
+        res = sol(t; idxs = sym, continuity = :right)
         if res isa DiffEqArray
             res = res.u
         end
@@ -1209,6 +1209,25 @@ end
     @test_nowarn sol(-0.1; idxs = [sys.x, 2sys.x])
     @test_throws ErrorException sol(-0.1; idxs = sys.c)
     @test_throws ErrorException sol(-0.1; idxs = [sys.x, sys.x + sys.c])
+end
+
+@testset "Discrete interpolation with simultaneous callbacks" begin
+    @variables x(t)
+    @discretes p(t)
+    events = [
+        ModelingToolkit.SymbolicDiscreteCallback(
+            [1.0] => [p ~ value]; discrete_parameters = [p], iv = t
+        ) for value in (1.0, 2.0)
+    ]
+    @mtkcompile sys = System([D(x) ~ p], t, [x], [p]; discrete_events = events)
+    prob = ODEProblem(sys, [x => 0.0, p => 0.0], (0.0, 2.0))
+    sol = solve(prob, Tsit5())
+    @test sol.t[end] == 2.0
+    @test sol[x, end] ≈ 2.0
+    @test sol[p] == [0.0, 1.0, 2.0]
+    times = [prevfloat(1.0), 1.0, nextfloat(1.0)]
+    @test sol(times; idxs = p).u == [0.0, 0.0, 2.0]
+    @test sol(times; idxs = p, continuity = :right).u == [0.0, 2.0, 2.0]
 end
 
 @testset "DDEs" begin

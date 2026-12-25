@@ -243,6 +243,18 @@ end
     return weighted > 1
 end
 
+function _checkinit_algebraic_rows(M)
+    M == I && return nothing
+    any(x -> all(iszero, x), eachcol(M)) || return nothing
+    rows = [all(iszero, x) for x in eachrow(M)]
+    return any(rows) ? rows : nothing
+end
+
+function _checkinit_algebraic_rows(M::LinearAlgebra.Diagonal)
+    d = parent(M)
+    return any(iszero, d) ? convert(Vector{Bool}, map(iszero, d)) : nothing
+end
+
 """
     $(TYPEDSIGNATURES)
 
@@ -265,12 +277,13 @@ function get_initial_values(
     t = current_time(integrator)
     M = f.mass_matrix
 
-    M == I && return u0, p, true
-    algebraic_vars = [all(iszero, x) for x in eachcol(M)]
-    algebraic_eqs = [all(iszero, x) for x in eachrow(M)]
-    (iszero(algebraic_vars) || iszero(algebraic_eqs)) && return u0, p, true
+    algebraic_eqs = _checkinit_algebraic_rows(M)
+    algebraic_eqs === nothing && return u0, p, true
     update_coefficients!(M, u0, p, t)
     tmp = evaluate_f(integrator, prob, f, isinplace, u0, p, t)
+    if tmp isa AbstractArray && !ArrayInterface.fast_scalar_indexing(tmp)
+        algebraic_eqs = copyto!(similar(_vec(tmp), Bool), algebraic_eqs)
+    end
     tmp = ArrayInterface.restructure(tmp, algebraic_eqs .* _vec(tmp))
 
     if exceeds_checkinit_abstol(tmp, abstol, integrator, t)
