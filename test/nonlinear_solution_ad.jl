@@ -50,6 +50,17 @@ using Zygote: gradient
         ) == (-1.0, 1.0)
     end
 
+    @testset "Combined indexing and residual" begin
+        # `sol[:x]` depends only on `u[1]`; `-3 * sol.resid[2]` depends only on
+        # `resid[2]`. The mixed loss therefore has gradient `([1, 0], [0, -3])`.
+        @test (
+            gradient(u, resid) do u, resid
+                sol = solution(u, resid, prob)
+                sol[:x] - 3 * sol.resid[2]
+            end
+        ) == ([1.0, 0.0], [0.0, -3.0])
+    end
+
     @testset "Endpoint field conversion" begin
         left, right = 0.0im, 3.0
         sol = SciMLBase.build_solution(prob, nothing, u, resid; left, right)
