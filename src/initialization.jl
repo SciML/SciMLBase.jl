@@ -250,12 +250,9 @@ function _checkinit_algebraic_rows(M)
     return any(rows) ? rows : nothing
 end
 
-# `map` runs on the device for device arrays, but keeps sparse and lazy containers,
-# which cannot be copied to a device residual in bulk.
-function _checkinit_algebraic_rows(M::Diagonal)
-    any(iszero, M.diag) || return nothing
-    ArrayInterface.fast_scalar_indexing(M.diag) || return map(iszero, M.diag)
-    return [iszero(x) for x in M.diag]
+function _checkinit_algebraic_rows(M::LinearAlgebra.Diagonal)
+    d = parent(M)
+    return any(iszero, d) ? convert(Vector{Bool}, map(iszero, d)) : nothing
 end
 
 """

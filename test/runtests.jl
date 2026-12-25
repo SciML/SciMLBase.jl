@@ -23,7 +23,7 @@ end
 
 run_tests(;
     core = function ()
-        @time @safetestset "CheckInit mass matrices" begin
+        @time @safetestset "Sparse CheckInit" begin
             include("sparse_checkinit.jl")
         end
         @time @safetestset "Adapt structure" begin
