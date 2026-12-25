@@ -5,6 +5,7 @@ using DifferentiationInterface
 using ADTypes
 using ForwardDiff: ForwardDiff
 using RecursiveArrayTools
+using Zygote: Zygote
 
 probs = []
 containerTypes = [Vector, Tuple, SVector{3}, MVector{3}, SizedVector{3}]
@@ -511,6 +512,69 @@ end
     @test prob.f.f.jac == fjac!
     prob2 = remake(prob; u0 = zeros(2))
     @test prob2.f.f.jac == fjac!
+end
+
+@testset "`remake` of a problem does not rebuild an unchanged `SciMLFunction`" begin
+    f!(du, u, p, t) = (du .= u)
+    g!(du, u, p, t) = (du .= u)
+    jac!(J, u, p, t) = (J .= 0)
+    nf!(r, u, p) = (r .= u)
+    nj!(J, u, p) = (J .= 0)
+    remake_bytes(prob, p) = @allocated remake(prob; p)
+    p = [2.0]
+    # A rebuild is `===` to the function, so only its allocations tell the two apart. The
+    # problem remade with a `jac` should cost the same as the one without.
+    for (plain, withjac) in (
+            (
+                ODEProblem(ODEFunction(f!), [1.0], (0.0, 1.0), p),
+                ODEProblem(ODEFunction(f!; jac = jac!), [1.0], (0.0, 1.0), p),
+            ),
+            (
+                SDEProblem(SDEFunction(f!, g!), [1.0], (0.0, 1.0), p),
+                SDEProblem(SDEFunction(f!, g!; jac = jac!), [1.0], (0.0, 1.0), p),
+            ),
+            (
+                NonlinearProblem(NonlinearFunction(nf!), [1.0], p),
+                NonlinearProblem(NonlinearFunction(nf!; jac = nj!), [1.0], p),
+            ),
+        )
+        @test remake(withjac; p).f === withjac.f
+        remake_bytes(plain, p)
+        remake_bytes(withjac, p)
+        @test remake_bytes(withjac, p) <= remake_bytes(plain, p)
+    end
+end
+
+@testset "reverse-mode gradients flow through arguments equal to the current ones" begin
+    drift(u, p, t) = u
+    fun = SDEFunction(drift, drift; mass_matrix = 1.0)
+    @test Zygote.gradient(a -> remake(fun; mass_matrix = a).mass_matrix, 1.0) == (1.0,)
+    # Through a problem, whose function `remake` returns without rebuilding it.
+    function loss(a)
+        prob = ODEProblem(ODEFunction(drift; mass_matrix = a), [1.0], (0.0, 1.0), [1.0])
+        newprob = remake(prob; p = [2a])
+        return newprob.f.mass_matrix + newprob.p[1]
+    end
+    @test Zygote.gradient(loss, 1.0) == (3.0,)
+end
+
+@testset "`remake(::SDDEProblem)` keeps a `g` supplied apart from the function" begin
+    drift(u, h, p, t) = u
+    noise(a) = (u, h, p, t) -> a * u
+    h(p, t) = [1.0]
+    fun = SDDEFunction(drift, noise(1.0))
+    g = noise(2.0)
+    prob = SDDEProblem(fun, g, [1.0], h, (0.0, 1.0), [1.0])
+    for newprob in (remake(prob), remake(prob; p = [2.0]), remake(prob; u0 = [2.0]))
+        @test newprob.g === g
+        @test newprob.f.g === g
+    end
+    # `noise(1.0)` twice gives identical closures, which still carry separate derivatives.
+    function loss(a)
+        sddeprob = SDDEProblem(fun, noise(a), [1.0], h, (0.0, 1.0))
+        return remake(sddeprob).f.g(1.0, h, nothing, 0.0)
+    end
+    @test Zygote.gradient(loss, 1.0) == (1.0,)
 end
 
 @testset "Issue#925: `remake` retains specialization of explicit `f`" begin
