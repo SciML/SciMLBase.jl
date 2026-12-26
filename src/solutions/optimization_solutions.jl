@@ -252,7 +252,6 @@ get_syms(sol::OptimizationSolution) = variable_symbols(sol.cache.f)
 get_paramsyms(sol::OptimizationSolution) = parameter_symbols(sol.cache.f)
 has_observed(sol::OptimizationSolution) = get_observed(sol) !== nothing
 has_syms(sol::OptimizationSolution) = !isempty(variable_symbols(sol.cache.f))
-has_paramsyms(sol::OptimizationSolution) = !isempty(parameter_symbols(sol.cache.f))
 
 function Base.show(io::IO, A::AbstractOptimizationSolution)
     println(io, string("retcode: ", A.retcode))
