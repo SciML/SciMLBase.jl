@@ -32,6 +32,12 @@ breaking symbolic queries.
   or saving the dependent states). Supporting observed `save_idxs` requires
   evaluating observed functions at save points and extending `SavedSubsystem`
   with an observed-column map; see SciML/DifferentialEquations.jl#1036.
+- A `NamedTuple` history that has no buffer for some numbered clock cannot be
+  matched to clocks by position. Its buffers are applied only when `save_idxs`
+  saves at least one time-series parameter and none of them in part; otherwise
+  they are dropped so that unsaved parameters stay unavailable. Providers that
+  omit a clock should declare matching `Symbol` clock keys or return a
+  collection whose `eachindex` lists the clock numbers.
 
 ## Solver-Author Flow
 
