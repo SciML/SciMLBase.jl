@@ -355,7 +355,7 @@ end
 
 function _observable_pullback_at!(sol_fdata, VA, s, dy, jp)
     getter = getobserved(VA)
-    u_jp = VA.u[jp]
+    u_jp = SII.state_values(VA, jp)
     p = parameter_values(VA.prob)
     t_jp = VA.t[jp]
 
@@ -363,7 +363,7 @@ function _observable_pullback_at!(sol_fdata, VA, s, dy, jp)
 
     # Scatter u-grad into sol_fdata.u at index jp
     u_dest = sol_fdata.data.u[jp]
-    @. u_dest += u_fd
+    u_dest .+= SciMLBase.saved_state_cotangent(VA, u_fd, VA.u[jp])
 
     # Propagate p-grad into sol_fdata.prob.p (if accessible).
     prob_fd = sol_fdata.data.prob
@@ -380,6 +380,7 @@ function _scatter_symbol_timeseries!(sol_fdata, VA, s, dy_per_timestep)
     i = symbolic_type(s) != NotSymbolic() ? variable_index(VA, s) : s
     if i !== nothing
         # State variable: scatter dy_per_timestep[k] into sol_fdata.u[k][i].
+        symbolic_type(s) != NotSymbolic() && (i = SciMLBase.saved_state_position(VA, i))
         u_fd = sol_fdata.data.u
         for k in eachindex(VA.u)
             u_fd[k][i] += dy_per_timestep[k]
@@ -552,6 +553,7 @@ function rrule!!(
     function _scatter_pullback_indexed(dy)
         i = symbolic_type(s) != NotSymbolic() ? variable_index(VA, s) : s
         if i !== nothing
+            symbolic_type(s) != NotSymbolic() && (i = SciMLBase.saved_state_position(VA, i))
             sol_fdata.data.u[jp][i] += dy
         else
             _observable_pullback_at!(sol_fdata, VA, s, dy, jp)

@@ -183,12 +183,19 @@ end
 
 SavedSubsystem(indp, pobj, ::Nothing) = nothing
 
+# A repeated state keeps every occurrence so that `get_saved_state_idxs` matches the
+# saved layout; the last occurrence is the one symbolic queries read.
+function saved_state_map(idxs)
+    return allunique(idxs) ? Dict{Int, Int}(idx => i for (i, idx) in enumerate(idxs)) :
+        Vector{Int}(idxs)
+end
+
 function SavedSubsystem(indp, pobj, idx::Int)
     _indp = get_root_indp(indp)
     if _indp === EMPTY_SYMBOLCACHE || _indp === nothing
         return nothing
     end
-    state_map = Dict(1 => idx)
+    state_map = Dict(idx => 1)
     return SavedSubsystem(state_map, nothing, nothing, nothing, nothing, nothing, nothing)
 end
 
@@ -198,7 +205,7 @@ function SavedSubsystem(indp, pobj, saved_idxs::Union{AbstractArray, Tuple})
         return nothing
     end
     if eltype(saved_idxs) == Int
-        state_map = Dict{Int, Int}(v => k for (k, v) in enumerate(saved_idxs))
+        state_map = saved_state_map(saved_idxs)
         return SavedSubsystem(
             state_map, nothing, nothing, nothing, nothing, nothing, nothing
         )
@@ -276,11 +283,7 @@ function SavedSubsystem(indp, pobj, saved_idxs::Union{AbstractArray, Tuple})
     if states_in_original_order && save_all_tsparams
         return nothing
     end
-    state_map = if allunique(saved_state_idxs)
-        Dict(idx => i for (i, idx) in enumerate(saved_state_idxs))
-    else
-        saved_state_idxs
-    end
+    state_map = saved_state_map(saved_state_idxs)
 
     if save_all_tsparams
         if isempty(ts_idx_to_type_to_param_idx)
@@ -351,6 +354,63 @@ function get_saved_state_idxs(ss::SavedSubsystem)
 end
 
 get_saved_state_idxs(ss::SavedSubsystem{<:AbstractVector}) = copy(ss.state_map)
+
+"""
+    $(TYPEDSIGNATURES)
+
+Return a `Dict` mapping each original state index saved by `ss` to the position
+of that state in the saved data. For a state saved more than once, the position
+of its last occurrence is used.
+"""
+saved_state_positions(ss::SavedSubsystem{<:AbstractDict}) = ss.state_map
+function saved_state_positions(ss::SavedSubsystem)
+    return Dict{Int, Int}(idx => i for (i, idx) in enumerate(ss.state_map))
+end
+
+"""
+    $(TYPEDSIGNATURES)
+
+Return the position in `sol.u` of the state with original index `i`, or
+`nothing` when the solution did not save that state. For an array `i`, return
+the positions of its entries. A solution without a `SavedSubsystem` stores every
+state in its original position.
+"""
+function saved_state_position(sol, i::Integer)
+    ss = get_saved_subsystem(sol)
+    ss === nothing && return i
+    return get(saved_state_positions(ss), i, nothing)
+end
+saved_state_position(sol, ::Nothing) = nothing
+function saved_state_position(sol, i::AbstractArray)
+    ss = get_saved_subsystem(sol)
+    ss === nothing && return i
+    positions = saved_state_positions(ss)
+    return map(k -> get(positions, k, nothing), i)
+end
+
+"""
+    $(TYPEDSIGNATURES)
+
+Map the cotangent `c` of one reconstructed state (see `state_values`) onto the
+layout of the saved sample `u` of `sol`. A state saved more than once receives
+the cotangent only at its last position, the one symbolic queries read. With a
+vector of samples as `u`, map each cotangent in `c` onto the matching sample.
+"""
+function saved_state_cotangent(sol, c, u)
+    ss = get_saved_subsystem(sol)
+    ss === nothing && return c
+    c isa AbstractVector || return c
+    positions = saved_state_positions(ss)
+    u isa AbstractArray || return c[only(keys(positions))]
+    raw = zeros(eltype(c), length(u))
+    for (orig, pos) in positions
+        raw[pos] = c[orig]
+    end
+    return raw
+end
+function saved_state_cotangent(sol, cotangents::AbstractVector, us::AbstractVector)
+    return map((c, u) -> saved_state_cotangent(sol, c, u), cotangents, us)
+end
 
 """
     $(TYPEDEF)
@@ -510,8 +570,10 @@ function get_save_idxs_and_saved_subsystem(prob, save_idxs)
         if isempty(_save_idxs)
             # no states to save
             save_idxs = Int[]
-        elseif !(save_idxs isa AbstractArray) ||
-                symbolic_type(save_idxs) != NotSymbolic()
+        elseif (
+                !(save_idxs isa AbstractArray) ||
+                    symbolic_type(save_idxs) != NotSymbolic()
+            ) && length(_save_idxs) == 1
             # only a single state to save, and save it as a scalar timeseries instead of
             # single-element array
             save_idxs = only(_save_idxs)

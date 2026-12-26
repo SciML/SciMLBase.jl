@@ -118,8 +118,7 @@ SymbolicIndexingInterface.symbolic_container(provider::SavedSymbolProvider) = pr
 function saved_symbol_provider(sol, compact)
     ss = get_saved_subsystem(sol)
     ss === nothing && return sol
-    ss.state_map isa AbstractDict || return sol
-    return SavedSymbolProvider(sol, ss.state_map, compact)
+    return SavedSymbolProvider(sol, saved_state_positions(ss), compact)
 end
 
 function saved_position(provider, i)
@@ -193,8 +192,29 @@ function SymbolicIndexingInterface.observed(provider::SavedSymbolProvider, sym)
     return (u, args...) -> f(observed_state(provider, u), args...)
 end
 
+# The saved samples of a solution, without reconstructing the original state layout.
+struct SavedStates{S}
+    sol::S
+end
+SymbolicIndexingInterface.is_timeseries(::SavedStates) = Timeseries()
+SymbolicIndexingInterface.state_values(states::SavedStates) = states.sol.u
+SymbolicIndexingInterface.state_values(states::SavedStates, i) = states.sol.u[i]
+SymbolicIndexingInterface.current_time(states::SavedStates) = current_time(states.sol)
+SymbolicIndexingInterface.current_time(states::SavedStates, i) = current_time(states.sol, i)
+
+# Reads one saved state from every sample of the solution.
+struct SavedStateGetter{G}
+    getter::G
+end
+(g::SavedStateGetter)(sol, args...) = g.getter(SavedStates(sol), args...)
+
 function SymbolicIndexingInterface.getsym(sol::AbstractTimeseriesSolution, sym; kwargs...)
     provider = saved_symbol_provider(sol, false)
+    if provider isa SavedSymbolProvider && symbolic_type(sym) == ScalarSymbolic() &&
+            is_variable(sol, sym)
+        compact = saved_symbol_provider(sol, true)
+        return SavedStateGetter(invoke(getsym, Tuple{Any, Any}, compact, sym; kwargs...))
+    end
     return invoke(getsym, Tuple{Any, Any}, provider, sym; kwargs...)
 end
 
@@ -232,6 +252,12 @@ function SymbolicIndexingInterface.state_values(sol::AbstractTimeseriesSolution,
         saved = [saved]
     end
     idxs = get_saved_state_idxs(ss)
+    if original isa Vector && saved isa AbstractVector && eltype(saved) <: Number &&
+            length(idxs) == length(original) && isperm(idxs)
+        replaced = similar(original, eltype(saved))
+        replaced[idxs] = saved
+        return replaced
+    end
     replaced = remake_buffer(sol, original, idxs, saved)
     return replaced
 end

@@ -33,14 +33,20 @@ function ChainRulesCore.rrule(
         du,
             dp = if i === nothing
             getter = getobserved(VA)
-            grz = rrule_via_ad(config, getter, sym, VA.u[j], VA.prob.p, VA.t[j])[2](Δ)
-            du = [k == j ? grz[3] : zero(VA.u[1]) for k in 1:length(VA.u)]
+            grz = rrule_via_ad(
+                config, getter, sym, state_values(VA, j), VA.prob.p, VA.t[j]
+            )[2](Δ)
+            du = [
+                k == j ? SciMLBase.saved_state_cotangent(VA, grz[3], VA.u[j]) :
+                    zero(VA.u[1]) for k in 1:length(VA.u)
+            ]
             dp = grz[4] # pullback for p
             if dp == NoTangent()
                 dp = zero_tangent(parameter_values(VA.prob))
             end
             du, dp
         else
+            symbolic_type(sym) != NotSymbolic() && (i = SciMLBase.saved_state_position(VA, i))
             du = [
                 m == j ? [i == k ? Δ : zero(VA.u[1][1]) for k in 1:length(VA.u[1])] :
                     zero(VA.u[1]) for m in 1:length(VA.u)
@@ -118,7 +124,7 @@ function solution_getindex_pullback(VA, sym)
             throw(error("AD of purely-symbolic slicing for observed quantities is not yet supported. Work around this by using `A[sym,i]` to access each element sequentially in the function being differentiated."))
         elseif symbolic_type(sym) === ArraySymbolic()
             # `sol[x]` for an array symbol returns one vector per timestep.
-            i = vec(i)
+            i = vec(SciMLBase.saved_state_position(VA, i))
             Δ′ = [
                 [
                     let idx = findfirst(isequal(k), i)
@@ -129,6 +135,7 @@ function solution_getindex_pullback(VA, sym)
             ]
             (NoTangent(), Δ′, NoTangent())
         else
+            symbolic_type(sym) != NotSymbolic() && (i = SciMLBase.saved_state_position(VA, i))
             Δ′ = [
                 [i == k ? Δ[j] : zero(x[1]) for k in 1:length(x)]
                     for (x, j) in zip(VA.u, 1:length(VA))
