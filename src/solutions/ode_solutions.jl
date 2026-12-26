@@ -328,7 +328,10 @@ function (sol::AbstractODESolution)(
         t::Number, ::Type{deriv}, idxs,
         continuity
     ) where {deriv}
-    symbolic_type(idxs) == NotSymbolic() && error("Incorrect specification of `idxs`")
+    if symbolic_type(idxs) == NotSymbolic()
+        idxs isa Tuple && return sol(t, deriv, collect(idxs), continuity)
+        error("Incorrect specification of `idxs`")
+    end
     error_if_observed_derivative(sol, idxs, deriv)
     ps = parameter_values(sol)
     if is_parameter(sol, idxs) && !is_timeseries_parameter(sol, idxs)
@@ -377,7 +380,10 @@ function (sol::AbstractODESolution)(
         t::AbstractVector{<:Number}, ::Type{deriv}, idxs,
         continuity
     ) where {deriv}
-    symbolic_type(idxs) == NotSymbolic() && error("Incorrect specification of `idxs`")
+    if symbolic_type(idxs) == NotSymbolic()
+        idxs isa Tuple && return sol(t, deriv, collect(idxs), continuity)
+        error("Incorrect specification of `idxs`")
+    end
     error_if_observed_derivative(sol, idxs, deriv)
     p = hasproperty(sol.prob, :p) ? sol.prob.p : nothing
     getter = getsym(saved_symbol_provider(sol, true), idxs)
