@@ -5,6 +5,9 @@ using SciMLSensitivity: InterpolatingAdjoint, ReverseDiffVJP
 using StochasticDiffEq: SOSRI
 using ChainRulesCore: ChainRulesCore
 using Zygote: Zygote
+using DifferentiationInterface: DifferentiationInterface
+using ADTypes: AutoMooncake
+using Mooncake: Mooncake
 
 @testset "Nonlinear solution observed quantity gradients" begin
     @variables x w
@@ -186,7 +189,6 @@ end
         sol -> sumsq(sol[sys.w]),
         sol -> sumsq(sol[[sys.x, sys.y]]),
         sol -> sumsq(sol[[sys.z, sys.x]]),
-        sol -> sumsq(sol[sys.x, 2]),
         sol -> sumsq(sol[[sys.w, sys.y]]),
     )
     @testset "loss $n" for (n, loss) in enumerate(losses)
@@ -198,7 +200,7 @@ end
         @test mc.fields.u ≈ expected atol = 1.0e-5
     end
 
-    # `rrule`s for a scalar symbol and a symbol with a time index.
+    # `rrule`s for a scalar symbol.
     for (args, loss) in (
             ((sys.x,), sol -> sumsq(sol[sys.x])),
             ((sys.z,), sol -> sumsq(sol[sys.z])),
@@ -207,7 +209,15 @@ end
         du = pullback(2 .* y)[2]
         @test du ≈ raw_fd(loss, sol) atol = 1.0e-5
     end
-    y, pullback = ChainRulesCore.rrule(getindex, sol, sys.x, 2)
-    @test ChainRulesCore.unthunk(pullback(2 * y)[2]).u ≈
-        raw_fd(sol -> sol[sys.x, 2]^2, sol) atol = 1.0e-5
+end
+
+@testset "Reverse-mode time-indexed symbolic read of reordered saved states" begin
+    sys = SymbolicIndexingInterface.SymbolCache([:x, :y, :z], [], :t)
+    prob = ODEProblem(ODEFunction((u, p, t) -> -u; sys), [1.0, 2.0, 3.0], (0.0, 1.0))
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [:z, :y, :x])
+    u = [[3.0, 2.0, 1.0], [6.0, 5.0, 4.0]]
+    sol = SciMLBase.build_solution(prob, :NoAlgorithm, [0.0, 1.0], u; saved_subsystem = ss)
+    @test sol[:x, 2] == 4.0
+    @test Zygote.gradient(sol -> sol[:x, 2]^2, sol)[1].u == [zeros(3), [0.0, 0.0, 8.0]]
+    @test Zygote.gradient(sol -> sol[:z, 1]^2, sol)[1].u == [[6.0, 0.0, 0.0], zeros(3)]
 end

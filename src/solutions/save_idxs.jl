@@ -185,7 +185,7 @@ SavedSubsystem(indp, pobj, ::Nothing) = nothing
 
 # A repeated state keeps every occurrence so that `get_saved_state_idxs` matches the
 # saved layout; the last occurrence is the one symbolic queries read.
-function saved_state_map(idxs)
+function saved_state_map(idxs)::Union{Dict{Int, Int}, Vector{Int}}
     return allunique(idxs) ? Dict{Int, Int}(idx => i for (i, idx) in enumerate(idxs)) :
         Vector{Int}(idxs)
 end
@@ -346,14 +346,13 @@ helper to translate symbolic `save_idxs` into the integer state indexes passed
 to low-level save machinery.
 """
 function get_saved_state_idxs(ss::SavedSubsystem)
+    ss.state_map isa AbstractVector && return copy(ss.state_map)
     idxs = Vector{valtype(ss.state_map)}(undef, length(ss.state_map))
     for (k, v) in ss.state_map
         idxs[v] = k
     end
     return idxs
 end
-
-get_saved_state_idxs(ss::SavedSubsystem{<:AbstractVector}) = copy(ss.state_map)
 
 """
     $(TYPEDSIGNATURES)
@@ -362,8 +361,8 @@ Return a `Dict` mapping each original state index saved by `ss` to the position
 of that state in the saved data. For a state saved more than once, the position
 of its last occurrence is used.
 """
-saved_state_positions(ss::SavedSubsystem{<:AbstractDict}) = ss.state_map
 function saved_state_positions(ss::SavedSubsystem)
+    ss.state_map isa AbstractDict && return ss.state_map
     return Dict{Int, Int}(idx => i for (i, idx) in enumerate(ss.state_map))
 end
 
