@@ -45,7 +45,6 @@ using FindFirstFunctions: Guesser, GuesserHint, KIND_BRACKET_GALLOP, searchsorte
 
 import Logging, ArrayInterface, Random
 using LoggingExtras: ActiveFilteredLogger
-import IteratorInterfaceExtensions
 import CommonSolve
 import CommonSolve: solve, init, step!, solve!
 import FunctionWrappersWrappers
