@@ -559,3 +559,61 @@ end
     prob = ODEProblem(sys, [x => ones(2), k => 2.0], (0.0, 1.0))
     prob2 = remake(prob; u0 = [:x => 2ones(2)])
 end
+
+@testset "elements of array parameters and unknowns" begin
+    @parameters k[1:2, 1:1] m[1:3] c n[1:2]::Int
+    @variables x(t)[1:2]
+    @mtkcompile sys = System(
+        [D(x[1]) ~ -k[1, 1] * x[1] - k[2, 1], D(x[2]) ~ -c * x[2] + m[1] + m[2] + m[3] + n[1] + n[2]],
+        t, [x], [k, m, c, n]
+    )
+    K = [1.0; 2.0;;]
+    M = [1.0, 2.0, 3.0]
+    prob = ODEProblem(
+        sys, [x => [5.0, 6.0], k => K, m => M, c => 1.0, n => [1, 2]], (0.0, 1.0)
+    )
+    getter = getp(prob, [k, m, c, n])
+    remade(p; kwargs...) = getter(remake(prob; p, kwargs...))
+
+    @test remade([k[1, 1] => 3.0]) == [[3.0; 2.0;;], M, 1.0, [1, 2]]
+    @test remade([k[2, 1] => 9.0, m[1] => 4.0, m[3] => 7.0]) ==
+        [[1.0; 9.0;;], [4.0, 2.0, 7.0], 1.0, [1, 2]]
+    @test remade([n[2] => 5]) == [K, M, 1.0, [1, 5]]
+    @test remade([m[1] => 4.0, :c => 2.0]) == [K, [4.0, 2.0, 3.0], 2.0, [1, 2]]
+    @test getter(prob) == [K, M, 1.0, [1, 2]]
+
+    # the value of an element wins over that of its array, in either order
+    for key in (m, :m), order in (identity, reverse), i in 1:3
+        p = order([key => [10.0, 20.0, 30.0], m[i] => 4.0])
+        @test remade(p) == [K, ifelse.(1:3 .== i, 4.0, [10.0, 20.0, 30.0]), 1.0, [1, 2]]
+    end
+    for key in (x, :x), i in 1:2
+        u0 = [key => [7.0, 8.0], x[i] => 9.0]
+        @test remake(prob; u0)[x] == ifelse.(1:2 .== i, 9.0, [7.0, 8.0])
+    end
+    @test remake(prob; u0 = [x[1] => 9.0])[x] == [9.0, 6.0]
+    @test remake(prob; u0 = [:x => [7.0, 8.0]])[x] == [7.0, 8.0]
+
+    # expressions, as the value of an element and depending on one
+    @test remade([m => [10.0, 20.0, 30.0], m[1] => 2c, c => 4.0]) ==
+        [K, [8.0, 20.0, 30.0], 4.0, [1, 2]]
+    @test remade([m[1] => 4.0, c => m[1] + m[2]]) == [K, [4.0, 2.0, 3.0], 6.0, [1, 2]]
+    @test remade([m[1] => 4.0, c => sum(m)]) == [K, [4.0, 2.0, 3.0], 9.0, [1, 2]]
+    @test remade([m => 10M, m[1] => 4.0, c => sum(m)]) ==
+        [K, [4.0, 20.0, 30.0], 54.0, [1, 2]]
+    @test remade([m[1] => 2c, k[1, 1] => sum(m), c => 4.0]) ==
+        [[13.0; 2.0;;], [8.0, 2.0, 3.0], 4.0, [1, 2]]
+    @test remade([m[1] => 4.0, k[1, 1] => sum(m), c => sum(k)]) ==
+        [[9.0; 2.0;;], [4.0, 2.0, 3.0], 11.0, [1, 2]]
+    @test remade([m[1] => 2x[1], c => sum(m)]) == [K, [10.0, 2.0, 3.0], 15.0, [1, 2]]
+    @test remade([m => 10M, m[1] => 2x[1], c => sum(m)]) ==
+        [K, [10.0, 20.0, 30.0], 60.0, [1, 2]]
+    @test remade([m[1] => 2x[1], c => sum(m)]; u0 = [x[1] => 1.0]) ==
+        [K, [2.0, 2.0, 3.0], 7.0, [1, 2]]
+    @test_throws SciMLBase.CyclicDependencyError remake(prob; p = [m[1] => 2c, c => m[1]])
+
+    dual = ForwardDiff.Dual(3.0, 1.0)
+    prob2 = remake(prob; p = [k[1, 1] => dual], build_initializeprob = false)
+    @test prob2.ps[k[1, 1]] === dual
+    @test ForwardDiff.value.(prob2.ps[k]) == [3.0; 2.0;;]
+end

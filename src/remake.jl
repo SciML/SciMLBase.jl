@@ -1857,6 +1857,22 @@ function fill_p(prob, p; defs = nothing, use_defaults = false)
     )
 end
 
+is_symbolic_value(val) = symbolic_type(val) !== NotSymbolic()
+
+# Append the elements of the array symbol `sym` to `scalar_syms`, and return `defs` with the
+# default of `sym` given to the elements that have none.
+function scalarize_symbol!(scalar_syms, defs, sym)
+    append!(scalar_syms, sym)
+    defs === nothing && return defs
+    defval = varmap_get(defs, sym)
+    defval === nothing && return defs
+    defs = Dict{Any, Any}(defs)
+    for (element, value) in zip(sym, defval)
+        get!(defs, element, value)
+    end
+    return defs
+end
+
 function fill_vars(
         prob, varmap; defs = nothing, use_defaults = false, allsyms, index_function,
         value_function
@@ -1865,26 +1881,53 @@ function fill_vars(
     for sym in allsyms
         if symbolic_type(sym) == ArraySymbolic() &&
                 index_function(prob, sym) isa AbstractArray
-            append!(scalar_syms, sym)
-            if defs !== nothing && (defval = varmap_get(defs, sym)) !== nothing
-                defs = Dict{Any, Any}(defs)
-                for (element, value) in zip(sym, defval)
-                    get!(defs, element, value)
-                end
-            end
+            defs = scalarize_symbol!(scalar_syms, defs, sym)
         else
             push!(scalar_syms, sym)
         end
     end
     allsyms = scalar_syms
     idx_to_vsym = anydict(index_function(prob, sym) => sym for sym in allsyms)
-    sym_to_idx = anydict()
-    idx_to_sym = anydict()
-    idx_to_val = anydict()
+    entries = Tuple{Any, Any, Any}[]
+    unknown_idxs = Set{Any}()
     for (k, v) in varmap
         v === nothing && continue
         idx = index_function(prob, k)
         idx === nothing && continue
+        push!(entries, (k, v, idx))
+        idx isa AbstractArray || haskey(idx_to_vsym, idx) || push!(unknown_idxs, idx)
+    end
+    # An array symbol can have one index of the provider's own type instead of an array of
+    # indices. If `varmap` sets an element of such an array, split it into its elements.
+    split_idxs = anydict()
+    # the indices of the elements of the array symbols that have their own entry below
+    array_idxs = anydict()
+    if !isempty(unknown_idxs)
+        scalar_syms = Any[]
+        for sym in allsyms
+            if symbolic_type(sym) == ArraySymbolic()
+                idxs = [index_function(prob, element) for element in collect(sym)]
+                if any(in(unknown_idxs), idxs)
+                    split_idxs[index_function(prob, sym)] = array_idxs[sym] = idxs
+                    defs = scalarize_symbol!(scalar_syms, defs, sym)
+                    continue
+                end
+            end
+            push!(scalar_syms, sym)
+        end
+        allsyms = scalar_syms
+        idx_to_vsym = anydict(index_function(prob, sym) => sym for sym in allsyms)
+    end
+    sym_to_idx = anydict()
+    idx_to_sym = anydict()
+    idx_to_val = anydict()
+    element_idxs = Set{Any}()
+    # Arrays go first, so that the value of an element replaces that of its array. The order
+    # of the pairs is not available, since `varmap` is a `Dict`.
+    for arrays in (true, false), (k, v, idx) in entries
+        idx = get(split_idxs, idx, idx)
+        (idx isa AbstractArray) == arrays || continue
+        arrays ? (array_idxs[k] = idx) : push!(element_idxs, idx)
         # If `k` is an array symbolic, and `[:k => [1.0, 2.0]]` is provided
         if idx isa AbstractArray && symbolic_type(k) == ScalarSymbolic()
             k = [idx_to_vsym[i] for i in idx]
@@ -1907,12 +1950,12 @@ function fill_vars(
     end
     # symbols may share an index, in which case the first one fills it
     aliased = length(idx_to_vsym) < length(allsyms)
+    keep_val = aliased || !isempty(split_idxs)
     for sym in allsyms
         haskey(sym_to_idx, sym) && continue
         idx = index_function(prob, sym)
         haskey(idx_to_val, idx) && continue
-        aliased && (idx_to_val[idx] = nothing)
-        newvals[sym] = if defs !== nothing &&
+        val = if defs !== nothing &&
                 (defval = varmap_get(defs, sym)) !== nothing &&
                 (symbolic_type(defval) != NotSymbolic() || use_defaults)
             defval
@@ -1921,11 +1964,47 @@ function fill_vars(
         else
             value_function(prob, idx)
         end
+        newvals[sym] = val
+        keep_val && (idx_to_val[idx] = val)
     end
     for (k, v) in varmap
         haskey(sym_to_idx, k) && continue
         v === nothing && continue
         newvals[k] = v
+    end
+    # An array with an element set on its own has the same values as its elements, for the
+    # expressions that depend on the array. A split array is set as a whole, as a parameter
+    # buffer may hold it as one value. Values that stay symbolic are left to the elements.
+    filter!(((_, idxs),) -> any(in(element_idxs), idxs), array_idxs)
+    isempty(array_idxs) && return newvals
+    arrays = anydict(k => [idx_to_val[idx] for idx in idxs] for (k, idxs) in array_idxs)
+    foreach(k -> delete!(newvals, k), keys(arrays))
+    if any(is_symbolic_value, values(newvals)) && detect_cycles(prob, newvals, allsyms)
+        throw(CyclicDependencyError(newvals, allsyms))
+    end
+    # An array can depend on another one, so repeat until no further array is known.
+    resolved = true
+    while resolved
+        resolved = false
+        for (k, vals) in arrays
+            haskey(newvals, k) && continue
+            vals = [is_symbolic_value(v) ? symbolic_evaluate(v, newvals) : v for v in vals]
+            arrays[k] = vals
+            any(is_symbolic_value, vals) && continue
+            newvals[k] = convert.(mapreduce(typeof, promote_type, vals), vals)
+            resolved = true
+        end
+    end
+    # Expressions of the remaining arrays use the symbolic values of the elements.
+    unresolved = filter(((k, _),) -> !haskey(newvals, k), arrays)
+    if !isempty(unresolved)
+        for (sym, val) in newvals
+            is_symbolic_value(val) && (newvals[sym] = symbolic_evaluate(val, unresolved))
+        end
+    end
+    for (k, idxs) in array_idxs
+        haskey(newvals, k) && !isempty(split_idxs) || continue
+        foreach(idx -> delete!(newvals, idx_to_vsym[idx]), idxs)
     end
     return newvals
 end

@@ -455,6 +455,14 @@ SymbolicIndexingInterface.parameter_symbols(sys::RemakeArraySystem) = sys.parame
         changed = remake(prob; u0 = [x[1] => 7.0], p = [a[1] => 8.0])
         @test changed.u0 == [7.0; prob.u0[2:end]]
         @test changed.p == [8.0; prob.p[2:end]]
+        # the value of an element wins over that of its array, in either order
+        for (key, pkey) in ((x, a), (:x, :a)), order in (identity, reverse), i in 1:n
+            u0 = order([key => fill(3.0, shape), x[i] => 7.0])
+            p = order([pkey => fill(4.0, shape), a[i] => 8.0])
+            changed = remake(prob; u0, p)
+            @test changed.u0 == [ifelse.(1:n .== i, 7.0, 3.0); n + 1]
+            @test changed.p == [ifelse.(1:n .== i, 8.0, 4.0); n + 2]
+        end
         changed = remake(prob; u0 = [:y => 7.0], p = [:b => 8.0])
         @test changed.u0 == [prob.u0[1:n]; 7.0]
         @test changed.p == [prob.p[1:n]; 8.0]
