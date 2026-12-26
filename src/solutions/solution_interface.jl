@@ -232,8 +232,12 @@ function SymbolicIndexingInterface.state_values(sol::AbstractTimeseriesSolution,
         saved = [saved]
     end
     idxs = similar(saved, eltype(keys(ss.state_map)))
-    for (k, v) in ss.state_map
-        idxs[v] = k
+    if ss.repeated_state_idxs === nothing
+        for (k, v) in ss.state_map
+            idxs[v] = k
+        end
+    else
+        copyto!(idxs, ss.repeated_state_idxs)
     end
     replaced = remake_buffer(sol, original, idxs, saved)
     return replaced
