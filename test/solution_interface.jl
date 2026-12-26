@@ -5,7 +5,8 @@ using RecursiveArrayTools: DiffEqArray
 using StaticArrays
 import SymbolicIndexingInterface
 using SymbolicIndexingInterface:
-    ParameterTimeseriesCollection, SymbolCache, Timeseries, get_parameter_timeseries_collection,
+    ParameterTimeseriesCollection, ParameterTimeseriesIndex, SymbolCache, Timeseries,
+    get_parameter_timeseries_collection,
     is_observed, is_parameter_timeseries, is_variable
 
 struct ConvertibleRetcode
@@ -603,6 +604,51 @@ end
     err = caught(() -> SciMLBase.hold_discrete([[1.0]], [0.5], 0.2))
     @test err isa ErrorException
     @test occursin("before initial save 0.5", err.msg)
+end
+
+struct DiscreteInterpolationSystem{C}
+    cache::C
+end
+
+SymbolicIndexingInterface.symbolic_container(sys::DiscreteInterpolationSystem) = sys.cache
+
+function SciMLBase.create_parameter_timeseries_collection(::DiscreteInterpolationSystem, p, tspan)
+    return ParameterTimeseriesCollection((DiffEqArray([only(p)], [first(tspan)]),), p)
+end
+
+function SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
+        ::DiscreteInterpolationSystem, ::Tuple{Float64}, update::Pair
+    )
+    return (last(update),)
+end
+
+@testset "Discrete parameter interpolation continuity" begin
+    cache = SymbolCache([:x], [:p], :t; timeseries_parameters = Dict(:p => ParameterTimeseriesIndex(1, 1)))
+    sys = DiscreteInterpolationSystem(cache)
+    for prob in (
+            ODEProblem(ODEFunction((u, p, t) -> [1.0]; sys), [0.0], (0.0, 3.0), (0.0,)),
+            RODEProblem(RODEFunction((u, p, t, W) -> [1.0]; sys), [0.0], (0.0, 3.0), (0.0,)),
+        )
+        sol = SciMLBase.build_solution(prob, nothing, [0.0, 3.0], [[0.0], [3.0]])
+        for (t, p) in [(0.0, 1.0), (1.0, 2.0), (1.0, 3.0), (1.0, 4.0), (2.0, 5.0)]
+            SciMLBase.save_discretes!(sol, t, p, 1)
+        end
+
+        @test sol(1.0; idxs = :p) == 1.0
+        @test sol(2.0; idxs = :p) == 4.0
+        times = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0]
+        for (continuity, expected) in (
+                (:left, [0.0, 1.0, 1.0, 4.0, 4.0, 5.0]),
+                (:right, [1.0, 1.0, 4.0, 4.0, 5.0, 5.0]),
+            )
+            @test sol(1.0; idxs = [:x, :p], continuity) == [1.0, expected[3]]
+            @test sol(2.0; idxs = [:x, :p], continuity) == [2.0, expected[5]]
+            @test sol(times; idxs = :p, continuity).u == expected
+            @test sol(times; idxs = [:x, :p], continuity).u == [[t, p] for (t, p) in zip(times, expected)]
+            sampled = get_parameter_timeseries_collection(sol(times; continuity))
+            @test sampled[ParameterTimeseriesIndex(1, 1)] == expected
+        end
+    end
 end
 
 @testset "ODESolution property replacement preserves state metadata" begin

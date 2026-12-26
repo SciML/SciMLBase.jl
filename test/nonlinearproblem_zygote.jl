@@ -41,3 +41,11 @@ end
     end
     @test Zygote.gradient(loss2, [3.0, 4.0])[1] == [2.0, 2.0]
 end
+
+@testset "getproperty(::ODEProblem) cotangent shape" begin
+    prob = ODEProblem{false}((u, p, t) -> p .* u, [1.0, 2.0], (0.0, 1.0), [3.0, 4.0])
+    dprob = Zygote.gradient(prob -> sum(prob.u0 .* prob.p), prob)[1]
+    @test keys(dprob) == fieldnames(ODEProblem)
+    @test dprob.u0 == prob.p
+    @test dprob.p == prob.u0
+end

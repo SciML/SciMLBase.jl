@@ -205,23 +205,31 @@ function SymbolicIndexingInterface.is_parameter_timeseries(::Type{S}) where {
     return Timeseries()
 end
 
-function _hold_discrete(disc_u, disc_t, t::Number)
+function _hold_discrete(disc_u, disc_t, t::Number, continuity)
     idx = searchsortedlast(disc_t, t)
     if idx == firstindex(disc_t) - 1
         isempty(disc_t) &&
             error("Cannot access discrete variable at time $t: none of its values were saved")
         error("Cannot access discrete variable at time $t before initial save $(first(disc_t))")
     end
+    if continuity === :left && idx > firstindex(disc_t) && isequal(disc_t[idx], t) &&
+            !isless(last(disc_t), first(disc_t))
+        # Each callback can save its own post-event value at the same time.
+        if isequal(disc_t[idx - 1], t)
+            idx = searchsortedfirst(disc_t, t)
+        end
+        idx = max(firstindex(disc_t), idx - 1)
+    end
     return disc_u[idx]
 end
 
-function hold_discrete(disc_u, disc_t, t::Number)
-    val = _hold_discrete(disc_u, disc_t, t)
+function hold_discrete(disc_u, disc_t, t::Number, continuity = :right)
+    val = _hold_discrete(disc_u, disc_t, t, continuity)
     return held_samples([val], [t])
 end
 
-function hold_discrete(disc_u, disc_t, t::AbstractVector{<:Number})
-    return held_samples(_hold_discrete.((disc_u,), (disc_t,), t), t)
+function hold_discrete(disc_u, disc_t, t::AbstractVector{<:Number}, continuity = :right)
+    return held_samples(_hold_discrete.((disc_u,), (disc_t,), t, continuity), t)
 end
 
 held_samples(values, times) = DiffEqArray(values, times)
@@ -235,7 +243,7 @@ function get_interpolated_discretes(sol::AbstractODESolution, t, deriv, continui
 
     discs::ParameterTimeseriesCollection = interpolation_history(sol)
     interp_discs = map_partition_buffers(discs) do partition
-        hold_discrete(partition.u, partition.t, t)
+        hold_discrete(partition.u, partition.t, t, continuity)
     end
     return ParameterTimeseriesCollection(interp_discs, parameter_values(discs))
 end
@@ -337,7 +345,7 @@ function (sol::AbstractODESolution)(
         ps = parameter_values(discs)
         for ts_idx in eachindex(discs)
             partition = discs[ts_idx]
-            interp_val = _hold_discrete(partition.u, partition.t, t)
+            interp_val = _hold_discrete(partition.u, partition.t, t, continuity)
             ps = with_updated_parameter_timeseries_values(sol, ps, ts_idx => interp_val)
         end
     end
@@ -363,7 +371,7 @@ function (sol::AbstractODESolution)(
         ps = parameter_values(discs)
         for ts_idx in eachindex(discs)
             partition = discs[ts_idx]
-            interp_val = _hold_discrete(partition.u, partition.t, t)
+            interp_val = _hold_discrete(partition.u, partition.t, t, continuity)
             ps = with_updated_parameter_timeseries_values(sol, ps, ts_idx => interp_val)
         end
     end

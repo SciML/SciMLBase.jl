@@ -6,6 +6,22 @@ using StochasticDiffEq: SOSRI
 using ChainRulesCore: ChainRulesCore
 using Zygote: Zygote
 
+@testset "Nonlinear solution observed quantity gradients" begin
+    @variables x w
+    @parameters a
+    sys = complete(System([x^2 ~ a], [x], [a]; observed = [w ~ a * x^2 + 2x], name = :sys))
+    prob = NonlinearProblem(sys, [x => 3.0, a => 4.0])
+    observable = sys.w
+    u = [2.0]
+    resid = [0.0]
+
+    loss(u, prob) = -3 * SciMLBase.build_solution(prob, nothing, u, resid)[observable]
+    value, (du, dprob) = Zygote.withgradient(loss, u, prob)
+    @test value == loss(u, prob) == -60.0
+    @test du == [-54.0]
+    @test dprob.p.tunable == [-12.0]
+end
+
 @testset "Symbolic solution indexing agrees with ForwardDiff (#1594)" begin
     @variables x(t)[1:2]
     @parameters p[1:2] = [1.0, 2.0]
