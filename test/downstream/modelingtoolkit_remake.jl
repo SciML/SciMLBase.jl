@@ -350,6 +350,38 @@ end
     @test newoprob[V] == [1.5, 2.5]
 end
 
+@testset "remake with one element of an array parameter" begin
+    @testset "vector" begin
+        @parameters k[1:2]
+        @variables x(t)
+        @named sys = System(
+            [D(x) ~ -k[1] * x - k[2]], t, [x], [k];
+            initial_conditions = [k => [1.0, 2.0], x => 1.0]
+        )
+        prob = ODEProblem(mtkcompile(sys), [], (0.0, 1.0))
+        @test remake(prob; p = [k => [3.0, 2.0]]).ps[k] == [3.0, 2.0]
+        remade = remake(prob; p = [k[1] => 3.0])
+        @test remade.ps[k] == [3.0, 2.0]
+        @test remade.ps[k[1]] == 3.0
+        @test remade.ps[k[2]] == 2.0
+    end
+    @testset "matrix" begin
+        @parameters k[1:2, 1:1]
+        @variables x(t)
+        @named sys = System(
+            [D(x) ~ -k[1, 1] * x - k[2, 1]], t, [x], [k];
+            initial_conditions = [k => reshape([1.0, 2.0], 2, 1), x => 1.0]
+        )
+        prob = ODEProblem(mtkcompile(sys), [], (0.0, 1.0))
+        @test remake(prob; p = [k => reshape([3.0, 2.0], 2, 1)]).ps[k] ==
+            reshape([3.0, 2.0], 2, 1)
+        remade = remake(prob; p = [k[1, 1] => 3.0])
+        @test remade.ps[k] == reshape([3.0, 2.0], 2, 1)
+        @test remade.ps[k[1, 1]] == 3.0
+        @test remade.ps[k[2, 1]] == 2.0
+    end
+end
+
 @testset "remake with parameter dependent on observed" begin
     @variables x(t) y(t)
     @parameters p = missing
