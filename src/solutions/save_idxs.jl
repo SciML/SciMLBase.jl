@@ -425,6 +425,20 @@ function SymbolicIndexingInterface.timeseries_parameter_index(
     return timeseries_parameter_index(sswf, v)
 end
 
+# A buffer of a NamedTuple history whose clock cannot be read from its
+# position, because a numbered clock without a buffer shifts the others.
+# It is addressed by its name, falling back to its position for providers
+# that only know the numbers of their clocks.
+struct UnplacedClock
+    name::Symbol
+    position::Int
+end
+Base.:(==)(a::UnplacedClock, b::Symbol) = a.name === b
+Base.:(==)(a::Symbol, b::UnplacedClock) = b == a
+Base.isequal(a::UnplacedClock, b::Symbol) = a == b
+Base.isequal(a::Symbol, b::UnplacedClock) = b == a
+Base.hash(a::UnplacedClock, h::UInt) = hash(a.name, h)
+
 # ParameterTimeseriesCollection iterates over buffers, while eachindex must
 # expose their clock identifiers in the same order, even after projection.
 struct SavedPartitionBuffers{K, N, V}
@@ -436,6 +450,7 @@ Base.eachindex(c::SavedPartitionBuffers) = c.ids
 Base.length(c::SavedPartitionBuffers) = length(c.ids)
 Base.iterate(c::SavedPartitionBuffers, args...) = iterate(c.buffers, args...)
 function Base.getindex(c::SavedPartitionBuffers, id)
+    id isa UnplacedClock && (id = id.name)
     if c.names !== nothing && !(id isa Symbol)
         # Delegate named slices to NamedTuple and positional indices to the vector.
         if id isa Union{Integer, AbstractArray{<:Integer}}
@@ -467,27 +482,30 @@ function map_partition_buffers(f, discs::ParameterTimeseriesCollection)
     return partition_buffers(parent(discs), ids, buffers)
 end
 
+# Providers that only supply named history need not implement the
+# symbolic parameter interface. In that case the names are the keys.
+function parameter_symbols_or_nothing(sys)
+    return try
+        parameter_symbols(sys)
+    catch err
+        # The missing method may belong to a nested provider.
+        err isa MethodError && err.f === symbolic_container || rethrow()
+        nothing
+    end
+end
+
 # A NamedTuple can be addressed either by name or by position. Use the
 # clock identifier declared by the provider for each of its partitions.
 function resolve_named_clocks(sys, history)
     history === nothing && return nothing
     original = parent(history)
     original isa NamedTuple || return history
-    ids = Union{Symbol, Integer}[keys(original)...]
-    # Providers that only supply named history need not implement the
-    # symbolic parameter interface. In that case the names are the keys.
-    syms = try
-        parameter_symbols(sys)
-    catch err
-        # The missing method may belong to a nested provider.
-        if err isa MethodError && err.f === symbolic_container
-            ()
-        else
-            rethrow()
-        end
-    end
+    ids = Union{Symbol, Integer, UnplacedClock}[keys(original)...]
+    syms = parameter_symbols_or_nothing(sys)
+    syms === nothing && (syms = ())
     numbered = named = false
     aligned = true
+    declared = Set{Symbol}()
     for sym in syms
         idx = timeseries_parameter_index(sys, sym)
         idx === nothing && continue
@@ -499,12 +517,16 @@ function resolve_named_clocks(sys, history)
             checkbounds(Bool, ids, key) ? (ids[key] = key) : (aligned = false)
         elseif key isa Symbol
             named = true
+            push!(declared, key)
         end
     end
-    aligned || return history
-    # A positional provider can also have internal partitions with no
-    # matching symbolic parameter. Keep their positional update keys.
-    if numbered && !named
+    if !aligned
+        for (i, name) in enumerate(keys(original))
+            ids[i] = name in declared ? name : UnplacedClock(name, i)
+        end
+    elseif numbered && !named
+        # A positional provider can also have internal partitions with no
+        # matching symbolic parameter. Keep their positional update keys.
         for i in eachindex(ids)
             ids[i] isa Symbol && (ids[i] = i)
         end
@@ -578,21 +600,59 @@ function saved_parameter_values(ss, tsidx, original)
 end
 
 function declares_timeseries(sys, tsidx)
-    return any(parameter_symbols(sys)) do sym
+    syms = parameter_symbols_or_nothing(sys)
+    # Without symbolic parameters the provider has no buffer it could
+    # update under a name of its own, so an unsaved key is dropped.
+    syms === nothing && return true
+    return any(syms) do sym
         idx = timeseries_parameter_index(sys, sym)
         idx !== nothing && isequal(idx.timeseries_idx, tsidx)
     end
+end
+
+# Positional providers accept only the numbers of their clocks, and named
+# ones only the names of their buffers. A missing method is the only signal.
+function update_unplaced_clock(provider, ps, clock::UnplacedClock, val)
+    return try
+        with_updated_parameter_timeseries_values(provider, ps, clock.name => val)
+    catch err
+        err isa MethodError && err.f === symbolic_container || rethrow()
+        with_updated_parameter_timeseries_values(provider, ps, clock.position => val)
+    end
+end
+
+# The clock of an unplaced buffer is unknown. It can only be applied whole,
+# so it is dropped once any clock is saved in part or none is saved.
+function update_unplaced_clock(sswf::SavedSubsystemWithFallback, ps, clock::UnplacedClock, val)
+    ss = sswf.saved_subsystem
+    if ss.identity_partitions !== nothing
+        isempty(ss.identity_partitions) && return ps
+        templates = ss.timeseries_partition_templates
+        templates === nothing || isempty(templates) || return ps
+    end
+    return update_unplaced_clock(sswf.fallback, ps, clock, val)
+end
+
+update_discrete(sol, ps, key, val) = with_updated_parameter_timeseries_values(sol, ps, key => val)
+function update_discrete(sol, ps, key::UnplacedClock, val)
+    get_saved_subsystem(sol) === nothing ||
+        return with_updated_parameter_timeseries_values(sol, ps, key => val)
+    return update_unplaced_clock(sol, ps, key, val)
 end
 
 function SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
         sswf::SavedSubsystemWithFallback, ps, args...
     )
     ss = sswf.saved_subsystem
-    if ss.identity_partitions === nothing
+    if ss.identity_partitions === nothing && !any(arg -> first(arg) isa UnplacedClock, args)
         return with_updated_parameter_timeseries_values(sswf.fallback, ps, args...)
     end
     for (tsidx, val) in args
-        if tsidx in ss.identity_partitions
+        if tsidx isa UnplacedClock
+            ps = update_unplaced_clock(sswf, ps, tsidx, val)
+            continue
+        end
+        if ss.identity_partitions === nothing || tsidx in ss.identity_partitions
             ps = with_updated_parameter_timeseries_values(sswf.fallback, ps, tsidx => val)
             continue
         end

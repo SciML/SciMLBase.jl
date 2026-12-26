@@ -346,7 +346,7 @@ function (sol::AbstractODESolution)(
         for ts_idx in eachindex(discs)
             partition = discs[ts_idx]
             interp_val = _hold_discrete(partition.u, partition.t, t, continuity)
-            ps = with_updated_parameter_timeseries_values(sol, ps, ts_idx => interp_val)
+            ps = update_discrete(sol, ps, ts_idx, interp_val)
         end
     end
     state = ProblemState(; u = sol.interp(t, nothing, deriv, ps, continuity), p = ps, t)
@@ -372,7 +372,7 @@ function (sol::AbstractODESolution)(
         for ts_idx in eachindex(discs)
             partition = discs[ts_idx]
             interp_val = _hold_discrete(partition.u, partition.t, t, continuity)
-            ps = with_updated_parameter_timeseries_values(sol, ps, ts_idx => interp_val)
+            ps = update_discrete(sol, ps, ts_idx, interp_val)
         end
     end
     state = ProblemState(; u = sol.interp(t, nothing, deriv, ps, continuity), p = ps, t)
@@ -399,7 +399,7 @@ function (sol::AbstractODESolution)(
     u = map(eachindex(t)) do ti
         ps = parameter_values(discretes)
         for i in eachindex(discretes)
-            ps = with_updated_parameter_timeseries_values(sol, ps, i => discretes[i, ti])
+            ps = update_discrete(sol, ps, i, discretes[i, ti])
         end
         return getter(ProblemState(; u = interp_sol.u[ti], p = ps, t = t[ti]))
     end
@@ -431,7 +431,7 @@ function (sol::AbstractODESolution)(
     u = map(eachindex(t)) do ti
         ps = parameter_values(discretes)
         for i in eachindex(discretes)
-            ps = with_updated_parameter_timeseries_values(sol, ps, i => discretes[i, ti])
+            ps = update_discrete(sol, ps, i, discretes[i, ti])
         end
         return getter(ProblemState(; u = interp_sol.u[ti], p = ps, t = t[ti]))
     end

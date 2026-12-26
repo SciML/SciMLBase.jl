@@ -150,6 +150,10 @@ SymbolicIndexingInterface.symbolic_container(sys::ForwardedEvents) = sys.inner
     history = SciMLBase.create_parameter_timeseries_collection(sys, [1.0], (0.0, 1.0))
     @test history[clock] == [1.0]
     @test history[(:other, :event)] == (other = history[:other], event = history[:event])
+    # A provider without symbolic parameters cannot update a clock that was not saved.
+    @test SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
+        sys, [1.0], :other => [2.0]
+    ) == [1.0]
 
     f = ODEFunction((u, p, t) -> u; sys = ForwardedEvents(EventsOnly()))
     prob = ODEProblem(f, [1.0], (0.0, 1.0), [1.0])
@@ -240,6 +244,82 @@ end
         @test collect(eachindex(SciMLBase.interpolation_history(sol))) == [:other]
         @test sol(1.0; idxs = :p) == 0.0
         @test sol(1.0; idxs = :q) == 11.0
+    end
+end
+
+# Only one of the two clocks has a buffer on this span, so the field name
+# is the only hint to the clock it belongs to.
+struct PairedClocks{S}
+    cache::S
+    active::Symbol
+end
+SymbolicIndexingInterface.symbolic_container(sys::PairedClocks) = sys.cache
+function SciMLBase.create_parameter_timeseries_collection(sys::PairedClocks, ps, tspan)
+    values = sys.active === :event ? [7.0, 8.0] : [11.0, 12.0]
+    buffer = DiffEqArray([values], [first(tspan)])
+    return ParameterTimeseriesCollection(NamedTuple{(sys.active,)}((buffer,)), copy(ps))
+end
+function SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
+        ::PairedClocks, ps, args::Pair...
+    )
+    for (id, value) in args
+        id in (:event, 1) ? (ps[1:2] = value) : (ps[3:4] = value)
+    end
+    return ps
+end
+
+@testset "Unsaved parameters stay out of a history without a buffer for every clock" for (active, saved, expected) in (
+        (:event, [:y], [0.0, 0.0, 0.0, 0.0]),
+        (:event, [:y, :p], [0.0, 0.0, 0.0, 0.0]),
+        (:event, [:y, :p, :p2], [7.0, 8.0, 0.0, 0.0]),
+        (:other, [:y], [0.0, 0.0, 0.0, 0.0]),
+        (:other, [:y, :q], [0.0, 0.0, 0.0, 0.0]),
+        (:other, [:y, :q, :r], [0.0, 0.0, 11.0, 12.0]),
+    )
+    PTI = SymbolicIndexingInterface.ParameterTimeseriesIndex
+    clocks = Dict(:p => PTI(1, 1), :p2 => PTI(1, 2), :q => PTI(2, 1), :r => PTI(2, 2))
+    cache = SymbolCache([:x, :y], [:p, :p2, :q, :r], :t; timeseries_parameters = clocks)
+    f = ODEFunction((u, p, t) -> u; sys = PairedClocks(cache, active))
+    prob = ODEProblem(f, [3.0, 4.0], (1.0, 2.0), zeros(4))
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, saved)
+    sol = SciMLBase.build_solution(prob, nothing, [1.0, 2.0], [[4.0], [5.0]]; saved_subsystem = ss)
+    @test SymbolicIndexingInterface.parameter_values_at_time(sol, sol, 1.0) == expected
+    for (i, name) in enumerate((:p, :p2, :q, :r))
+        @test sol(1.0; idxs = name) == expected[i]
+        @test sol([1.0]; idxs = name).u == [expected[i]]
+    end
+    @test sol(1.0; idxs = :(r + 1)) == expected[4] + 1
+    @test sol([1.0]; idxs = :(r + 1)).u == [expected[4] + 1]
+end
+
+struct PositionalClocks{S}
+    cache::S
+end
+SymbolicIndexingInterface.symbolic_container(sys::PositionalClocks) = sys.cache
+function SciMLBase.create_parameter_timeseries_collection(::PositionalClocks, ps, tspan)
+    event = DiffEqArray([[7.0]], [first(tspan)])
+    return ParameterTimeseriesCollection((; event), copy(ps))
+end
+function SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
+        ::PositionalClocks, ps, update::Pair{Int}
+    )
+    ps[first(update)] = only(last(update))
+    return ps
+end
+
+@testset "A later positional clock has no buffer" begin
+    PTI = SymbolicIndexingInterface.ParameterTimeseriesIndex
+    clocks = Dict(:p => PTI(1, 1), :q => PTI(2, 1))
+    cache = SymbolCache([:x, :y], [:p, :q], :t; timeseries_parameters = clocks)
+    f = ODEFunction((u, p, t) -> u; sys = PositionalClocks(cache))
+    prob = ODEProblem(f, [3.0, 4.0], (1.0, 2.0), zeros(2))
+    for saved in (nothing, [2], [:y, :p])
+        _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, saved)
+        states = saved === nothing ? [[3.0, 4.0], [3.0, 5.0]] : [[4.0], [5.0]]
+        sol = SciMLBase.build_solution(prob, nothing, [1.0, 2.0], states; saved_subsystem = ss)
+        @test sol(1.0; idxs = :p) == 7.0
+        @test sol([1.0]; idxs = :p).u == [7.0]
+        @test sol(1.0; idxs = :q) == 0.0
     end
 end
 
