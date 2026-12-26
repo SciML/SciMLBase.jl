@@ -199,8 +199,7 @@ end
 SymbolicIndexingInterface.is_timeseries(::SavedStates) = Timeseries()
 SymbolicIndexingInterface.state_values(states::SavedStates) = states.sol.u
 SymbolicIndexingInterface.state_values(states::SavedStates, i) = states.sol.u[i]
-SymbolicIndexingInterface.current_time(states::SavedStates) = current_time(states.sol)
-SymbolicIndexingInterface.current_time(states::SavedStates, i) = current_time(states.sol, i)
+SymbolicIndexingInterface.state_values(states::SavedStates, ::Colon) = states.sol.u
 
 # Reads one saved state from every sample of the solution.
 struct SavedStateGetter{G}

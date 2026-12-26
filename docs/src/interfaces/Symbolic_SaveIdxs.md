@@ -56,6 +56,8 @@ fallback implementations for `AbstractTimeseriesSolution` do this when
 SciMLBase.get_saved_subsystem
 SciMLBase.SavedSubsystem
 SciMLBase.get_saved_state_idxs
+SciMLBase.saved_state_position
+SciMLBase.saved_state_cotangent
 SciMLBase.SavedSubsystemWithFallback
 SciMLBase.get_save_idxs_and_saved_subsystem
 SciMLBase.create_parameter_timeseries_collection

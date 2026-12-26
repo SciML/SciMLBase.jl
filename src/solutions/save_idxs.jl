@@ -185,7 +185,9 @@ SavedSubsystem(indp, pobj, ::Nothing) = nothing
 
 # A repeated state keeps every occurrence so that `get_saved_state_idxs` matches the
 # saved layout; the last occurrence is the one symbolic queries read.
-function saved_state_map(idxs)::Union{Dict{Int, Int}, Vector{Int}}
+const SavedStateMap = Union{Dict{Int, Int}, Vector{Int}}
+
+function saved_state_map(idxs)::SavedStateMap
     return allunique(idxs) ? Dict{Int, Int}(idx => i for (i, idx) in enumerate(idxs)) :
         Vector{Int}(idxs)
 end
@@ -205,9 +207,8 @@ function SavedSubsystem(indp, pobj, saved_idxs::Union{AbstractArray, Tuple})
         return nothing
     end
     if eltype(saved_idxs) == Int
-        state_map = saved_state_map(saved_idxs)
-        return SavedSubsystem(
-            state_map, nothing, nothing, nothing, nothing, nothing, nothing
+        return SavedSubsystem{SavedStateMap, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing}(
+            saved_state_map(saved_idxs), nothing, nothing, nothing, nothing, nothing, nothing
         )
     end
 
@@ -393,7 +394,6 @@ end
 Map the cotangent `c` of one reconstructed state (see `state_values`) onto the
 layout of the saved sample `u` of `sol`. A state saved more than once receives
 the cotangent only at its last position, the one symbolic queries read.
-`saved_state_cotangents` does the same for one cotangent per sample.
 """
 function saved_state_cotangent(sol, c, u)
     ss = get_saved_subsystem(sol)
@@ -406,9 +406,6 @@ function saved_state_cotangent(sol, c, u)
         raw[pos] = c[orig]
     end
     return raw
-end
-function saved_state_cotangents(sol, cotangents, us)
-    return map((c, u) -> saved_state_cotangent(sol, c, u), cotangents, us)
 end
 
 """
