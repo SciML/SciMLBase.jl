@@ -5,8 +5,8 @@ using RecursiveArrayTools: DiffEqArray
 using StaticArrays
 import SymbolicIndexingInterface
 using SymbolicIndexingInterface:
-    ParameterTimeseriesCollection, ParameterTimeseriesIndex, SymbolCache, Timeseries,
-    get_parameter_timeseries_collection,
+    ParameterTimeseriesCollection, ParameterTimeseriesIndex, ScalarSymbolic, SymbolCache,
+    Timeseries, get_parameter_timeseries_collection,
     is_observed, is_parameter_timeseries, is_variable
 
 struct ConvertibleRetcode
@@ -598,4 +598,88 @@ end
     ss = SciMLBase.SavedSubsystem(sc, p, [:x])
     @test ss isa SciMLBase.SavedSubsystem
     @test SciMLBase.get_saved_state_idxs(ss) == [1]
+end
+
+struct TupleDispatchNamespace end
+const CompoundTupleKey = Tuple{TupleDispatchNamespace, Symbol}
+SymbolicIndexingInterface.symbolic_type(::Type{CompoundTupleKey}) = ScalarSymbolic()
+
+struct TupleDispatchInterp end
+function (::TupleDispatchInterp)(t::Number, idxs, deriv, p, continuity)
+    vals = t < 0.5 ? [1.0, 10.0] :
+        t > 0.5 ? [3.0, 30.0] :
+        continuity === :right ? [20.0, 50.0] : [2.0, 5.0]
+    return idxs === nothing ? vals : vals[idxs]
+end
+function (interp::TupleDispatchInterp)(t::AbstractVector{<:Number}, idxs, deriv, p, continuity)
+    return DiffEqArray([interp(ti, idxs, deriv, p, continuity) for ti in t], t)
+end
+
+struct DelegatingTupleODESolution{S} <:
+    SciMLBase.AbstractODESolution{Float64, 2, Vector{Vector{Float64}}}
+    sol::S
+end
+function (w::DelegatingTupleODESolution)(
+        t::Number, ::Type{deriv}, idxs::Union{Tuple, NamedTuple}, continuity
+    ) where {deriv}
+    sel = idxs isa NamedTuple ? collect(values(idxs)) : collect(idxs)
+    return w.sol(t, deriv, sel, :right)
+end
+function (w::DelegatingTupleODESolution)(
+        t::AbstractVector{<:Number}, ::Type{deriv}, idxs::Union{Tuple, NamedTuple}, continuity
+    ) where {deriv}
+    sel = idxs isa NamedTuple ? collect(values(idxs)) : collect(idxs)
+    return w.sol(t, deriv, sel, :right)
+end
+
+struct CompoundKeyCache
+    cache::SymbolCache
+    key::CompoundTupleKey
+end
+SymbolicIndexingInterface.is_variable(p::CompoundKeyCache, sym) =
+    sym == p.key || SymbolicIndexingInterface.is_variable(p.cache, sym)
+SymbolicIndexingInterface.variable_index(p::CompoundKeyCache, sym) =
+    sym == p.key ? 2 : SymbolicIndexingInterface.variable_index(p.cache, sym)
+SymbolicIndexingInterface.variable_symbols(p::CompoundKeyCache) =
+    SymbolicIndexingInterface.variable_symbols(p.cache)
+SymbolicIndexingInterface.is_parameter(::CompoundKeyCache, sym) = false
+SymbolicIndexingInterface.is_independent_variable(p::CompoundKeyCache, sym) =
+    SymbolicIndexingInterface.is_independent_variable(p.cache, sym)
+SymbolicIndexingInterface.independent_variable_symbols(p::CompoundKeyCache) =
+    SymbolicIndexingInterface.independent_variable_symbols(p.cache)
+SymbolicIndexingInterface.is_observed(::CompoundKeyCache, sym) = false
+SymbolicIndexingInterface.is_timeseries_parameter(::CompoundKeyCache, sym) = false
+SymbolicIndexingInterface.is_time_dependent(::CompoundKeyCache) = true
+
+@testset "Tuple idxs preserve subtype dispatch and symbolic tuple keys" begin
+    sc = SymbolCache([:x, :y], nothing, :t)
+    prob = ODEProblem(ODEFunction((u, p, t) -> u; sys = sc), [1.0, 10.0], (0.0, 1.0))
+    base_sol = SciMLBase.build_solution(
+        prob, :NoAlg, [0.0, 1.0], [[1.0, 10.0], [3.0, 30.0]]; interp = TupleDispatchInterp()
+    )
+    wrapped = DelegatingTupleODESolution(base_sol)
+    @test wrapped(0.5; idxs = (:y, :x), continuity = :left) == [50.0, 20.0]
+    @test wrapped([0.5]; idxs = (:y, :x), continuity = :left).u == [[50.0, 20.0]]
+    @test wrapped(0.5; idxs = (a = :y, b = :x), continuity = :left) == [50.0, 20.0]
+    @test base_sol(0.5; idxs = (:y, :x), continuity = :left) == [5.0, 2.0]
+    @test base_sol([0.5]; idxs = (:y, :x), continuity = :left).u == [[5.0, 2.0]]
+    @test base_sol(0.25; idxs = ()) == Float64[]
+    @test base_sol([0.25, 0.75]; idxs = ()) == [Float64[], Float64[]]
+    @test_throws ErrorException base_sol(0.25; idxs = (a = :y, b = :x))
+    @test_throws ErrorException base_sol([0.25, 0.75]; idxs = (a = :y, b = :x))
+
+    ckey = (TupleDispatchNamespace(), :y)
+    ck_prob = ODEProblem(
+        ODEFunction((u, p, t) -> u; sys = CompoundKeyCache(sc, ckey)),
+        [1.0, 10.0], (0.0, 1.0)
+    )
+    ck_sol = SciMLBase.build_solution(
+        ck_prob, :NoAlg, [0.0, 1.0], [[1.0, 10.0], [3.0, 30.0]];
+        interp = TupleDispatchInterp()
+    )
+    @test ck_sol(0.25; idxs = ckey) == ck_sol(0.25; idxs = :y) == 10.0
+    @test ck_sol([0.25, 0.75]; idxs = ckey).u == ck_sol([0.25, 0.75]; idxs = :y).u ==
+        [10.0, 30.0]
+    @test ck_sol(0.25; idxs = (:y, :x)) == [10.0, 1.0]
+    @test ck_sol([0.25, 0.75]; idxs = (:y, :x)).u == [[10.0, 1.0], [30.0, 3.0]]
 end
