@@ -300,7 +300,9 @@ function SavedSubsystem(indp, pobj, saved_idxs::Union{AbstractArray, Tuple})
     identitypartitions = Set{Ttsidx}()
     parammap = Dict()
     timeseries_partition_templates = Dict()
-    TsavedParamIdx = ParameterTimeseriesIndex{<:Any, NTuple{2, Int}}
+    TsavedParamIdx = isconcretetype(Ttsidx) ?
+        ParameterTimeseriesIndex{Ttsidx, NTuple{2, Int}} :
+        ParameterTimeseriesIndex{<:Ttsidx, NTuple{2, Int}}
     indexes_in_partition = Dict{Ttsidx, Vector{TParammapKeys}}()
     for (tsidx, type_to_idxs) in ts_idx_to_type_to_param_idx
         if ts_idx_to_count[tsidx] == length(all_ts_params[tsidx])

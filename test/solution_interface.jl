@@ -29,6 +29,19 @@ using SymbolicIndexingInterface:
     end
 end
 
+@testset "Concrete projected parameter index type for integer clocks" begin
+    clocks = Dict(
+        :p => ParameterTimeseriesIndex(1, (1, 1)),
+        :p2 => ParameterTimeseriesIndex(1, (1, 2)),
+    )
+    sys = SymbolCache([:x, :y], [:p, :p2], :t; timeseries_parameters = clocks)
+    f = ODEFunction((u, p, t) -> u; sys)
+    prob = ODEProblem(f, [3.0, 4.0], (0.0, 1.0), zeros(2))
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [:y, :p])
+    @test isconcretetype(valtype(ss.timeseries_params_map))
+    @test valtype(ss.timeseries_params_map) === ParameterTimeseriesIndex{Int, NTuple{2, Int}}
+end
+
 struct ConvertibleRetcode
     value::ReturnCode.T
 end
