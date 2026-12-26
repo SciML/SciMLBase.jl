@@ -32,27 +32,30 @@ page of the DifferentialEquations.jl documentation.
     exited due to an error. For more details, see
     [the return code documentation](https://docs.sciml.ai/SciMLBase/stable/interfaces/Solutions/#retcodes).
 """
-struct RODESolution{
+mutable struct RODESolution{
         T, N, uType, uType2, DType, tType, randType, discType, P, A, IType, S,
         AC <: Union{Nothing, Vector{Int}}, V,
     } <:
     AbstractRODESolution{T, N, uType}
-    u::uType
-    u_analytic::uType2
-    errors::DType
-    t::tType
-    W::randType
-    discretes::discType
-    prob::P
-    alg::A
-    interp::IType
-    dense::Bool
-    tslocation::Int
-    stats::S
-    alg_choice::AC
-    retcode::ReturnCode.T
-    seed::UInt64
-    saved_subsystem::V
+    # `mutable` only to store the solution behind a pointer: `prob` can hold the floats of
+    # `tspan` inline, and before Julia 1.12 Enzyme rejects a custom rule, here the one on
+    # `solve_up`, whose return type has both floats and pointers inline. All fields are `const`.
+    const u::uType
+    const u_analytic::uType2
+    const errors::DType
+    const t::tType
+    const W::randType
+    const discretes::discType
+    const prob::P
+    const alg::A
+    const interp::IType
+    const dense::Bool
+    const tslocation::Int
+    const stats::S
+    const alg_choice::AC
+    const retcode::ReturnCode.T
+    const seed::UInt64
+    const saved_subsystem::V
 end
 
 function ConstructionBase.constructorof(::Type{O}) where {T, N, O <: RODESolution{T, N}}
@@ -176,16 +179,6 @@ function save_discretes!(sol::AbstractRODESolution, t, vals, timeseries_idx)
     is_parameter_timeseries(sol) == Timeseries() || return
     disc::ParameterTimeseriesCollection = get_parameter_timeseries_collection(sol)
     return _save_discretes_internal!(disc[timeseries_idx], t, vals)
-end
-
-function get_interpolated_discretes(sol::AbstractRODESolution, t, deriv, continuity)
-    is_parameter_timeseries(sol) == Timeseries() || return nothing
-
-    discs::ParameterTimeseriesCollection = get_parameter_timeseries_collection(sol)
-    interp_discs = map(discs) do partition
-        hold_discrete(partition.u, partition.t, t)
-    end
-    return ParameterTimeseriesCollection(interp_discs, parameter_values(discs))
 end
 
 function SymbolicIndexingInterface.is_parameter_timeseries(::Type{S}) where {

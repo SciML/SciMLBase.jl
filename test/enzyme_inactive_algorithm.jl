@@ -37,3 +37,11 @@ if isdefined(Base, :ispublic)
         end
     end
 end
+
+@testset "Enzyme reverse mode through `u` of a solution of unknown type" begin
+    build = Ref{Any}(SciMLBase.build_linear_solution)
+    loss(b) = sum(build[](nothing, 2 .* b, nothing, nothing).u)
+    db = zeros(2)
+    Enzyme.autodiff(Reverse, Const(loss), Active, Duplicated([1.0, 2.0], db))
+    @test db == [2.0, 2.0]
+end

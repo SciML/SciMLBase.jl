@@ -32,6 +32,13 @@ SciMLBase.handle_varmap
 SciMLBase.warn_paramtype
 ```
 
+## Algorithm Specifications
+
+```@docs
+SciMLBase._spec_kwarg_deprecations
+SciMLBase._spec_field_deprecations
+```
+
 ## Initialization
 
 ```@docs

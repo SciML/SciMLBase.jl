@@ -279,6 +279,71 @@ end
         @test success
     end
 
+    @testset "DAE derivative return" begin
+        dae_residual(du, u, p, t) = [du[1] - u[1] * t - p, u[1]^2 - u[2]^2]
+        prob = DAEProblem(dae_residual, zeros(2), [2.0, 0.0], (1.5, 2.5), 0.0)
+        alg = SciMLBase.OverrideInit(; nlsolve = NewtonRaphson(), abstol = 1.0e-10, reltol = 1.0e-10)
+        @test SciMLBase.get_initial_values(prob, prob, prob.f, alg, Val(false)) ===
+            (prob.u0, prob.p, true)
+        @test SciMLBase.get_initial_values(prob, prob, prob.f, alg, Val(false); return_du0 = true) ===
+            (nothing, prob.u0, prob.p, true)
+
+        initprob = NonlinearProblem([1.0, 1.0, 1.0, 1.0], [1.0, 0.0]) do x, values
+            u2, p, du1, du2 = x
+            u1, t = values
+            return [u1^2 - u2^2, p - 1, du1 - u1 * t - p, 2u1 * du1 - 2u2 * du2]
+        end
+        update_initprob! = function (iprob, valp)
+            iprob.p[1] = state_values(valp)[1]
+            iprob.p[2] = current_time(valp)
+            return nothing
+        end
+        map_u = sol -> [parameter_values(sol)[1], sol.u[1]]
+        map_p = (_, sol) -> sol.u[2]
+        calls = Ref(0)
+        map_du = function (sol)
+            calls[] += 1
+            return sol.u[3:4]
+        end
+
+        initdata = SciMLBase.OverrideInitData(initprob, update_initprob!, map_u, map_p, nothing, Val(false))
+        f = DAEFunction(dae_residual; initialization_data = initdata)
+        prob = DAEProblem(f, prob.du0, prob.u0, prob.tspan, prob.p)
+        du0, u0, p, success = SciMLBase.get_initial_values(prob, prob, f, alg, Val(false); return_du0 = true)
+        @test du0 === nothing
+        @test u0 ≈ [2.0, 2.0]
+        @test p ≈ 1.0
+        @test success
+
+        update_initprob = function (iprob, valp)
+            return remake(iprob; p = [state_values(valp)[1], current_time(valp)])
+        end
+        initdata = SciMLBase.OverrideInitData(
+            initprob, update_initprob, map_u, map_p;
+            is_update_oop = Val(true), initializeprob_du0map = map_du
+        )
+        @test SciMLBase.adapt(nothing, initdata).initializeprob_du0map === map_du
+        f = DAEFunction(dae_residual; initialization_data = initdata)
+        prob = DAEProblem(f, prob.du0, prob.u0, prob.tspan, prob.p)
+        legacy = SciMLBase.get_initial_values(prob, prob, prob.f, alg, Val(false))
+        @test length(legacy) == 3
+        @test calls[] == 0
+        for prob in (prob, remake(prob; tspan = (2.5, 3.5)))
+            du0, u0, p, success = SciMLBase.get_initial_values(
+                prob, prob, prob.f, alg, Val(false); return_du0 = true
+            )
+            t0 = first(prob.tspan)
+            expected_du = prob.u0[1] * t0 + 1.0
+            @test du0 ≈ [expected_du, expected_du]
+            @test u0[1] == prob.u0[1]
+            @test u0 ≈ [2.0, 2.0]
+            @test p ≈ 1.0
+            @test success
+            @test norm(prob.f(du0, u0, p, t0), Inf) <= alg.abstol
+        end
+        @test calls[] == 2
+    end
+
     # unknowns are u[2], p. Parameter is u[1]
     initprob = NonlinearProblem([1.0, 1.0], [1.0]) do x, _u1
         u2, p = x

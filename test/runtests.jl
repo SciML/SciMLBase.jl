@@ -23,6 +23,9 @@ end
 
 run_tests(;
     core = function ()
+        @time @safetestset "Sparse CheckInit" begin
+            include("sparse_checkinit.jl")
+        end
         @time @safetestset "Adapt structure" begin
             include("adapt.jl")
         end
@@ -118,6 +121,9 @@ run_tests(;
         end
         @time @safetestset "NonlinearProblem Zygote cotangents" begin
             include("nonlinearproblem_zygote.jl")
+        end
+        @time @safetestset "Nonlinear solution autodiff" begin
+            include("nonlinear_solution_ad.jl")
         end
         @time @safetestset "Enzyme inactive solver algorithms" begin
             include("enzyme_inactive_algorithm.jl")

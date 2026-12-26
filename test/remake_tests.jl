@@ -1088,3 +1088,48 @@ end
     @test remake(prob; p = [:a => 7.0]).p == [7.0, 4.0]
     @test_throws ArgumentError remake(prob; v0 = [5.0], u0 = [:u => 6.0])
 end
+
+@testset "partial symbolic remake fills unchanged values" begin
+    f!(du, u, p, t) = nothing
+    states = [Symbol(:x, i) for i in 1:50]
+    params = [Symbol(:p, i) for i in 1:50]
+    sys = SymbolCache(states, params, :t; defaults = Dict(:x2 => -1.0, :p2 => -1.0, :p3 => :p1))
+    prob = ODEProblem(ODEFunction(f!; sys), collect(1.0:50.0), (0.0, 1.0), collect(51.0:100.0))
+
+    # numeric defaults are ignored, symbolic ones are applied, the rest is kept
+    newprob = remake(prob; p = [:p1 => 0.5])
+    @test newprob.p == [0.5; 52.0; 0.5; 54.0:100.0]
+    @test newprob.u0 == prob.u0
+    @test remake(prob; u0 = [:x1 => 0.5]).u0 == [0.5; 2.0:50.0]
+
+    newprob = remake(prob; p = [:p1 => 0.5], u0 = [:x1 => 0.5], use_defaults = true)
+    @test newprob.u0 == [0.5; -1.0; 3.0:50.0]
+    @test newprob.p == [0.5; -1.0; 0.5; 54.0:100.0]
+    @test prob.p == 51.0:100.0
+end
+
+@testset "symbolic remake fills an aliased index through its first symbol" begin
+    f!(du, u, p, t) = nothing
+    params = Dict(:a => 1, :b => 1, :c => 2)
+    first_alias = first(filter(!=(:c), parameter_symbols(SymbolCache([:x], params, :t))))
+    sys = SymbolCache([:x], params, :t; defaults = Dict(first_alias => 9.0))
+    prob = ODEProblem(ODEFunction(f!; sys), [1.0], (0.0, 1.0), [2.0, 3.0])
+
+    @test remake(prob; p = [:c => 4.0], use_defaults = true).p == [9.0, 4.0]
+end
+
+@testset "partial symbolic remake does not rebuild every entry" begin
+    f!(du, u, p, t) = nothing
+    states = [Symbol(:x, i) for i in 1:200]
+    params = [Symbol(:p, i) for i in 1:200]
+    sys = SymbolCache(states, params, :t)
+    prob = ODEProblem(ODEFunction(f!; sys), zeros(200), (0.0, 1.0), zeros(200))
+    changed = params .=> 1.0
+    partial(prob) = remake(prob; p = [:p1 => 1.0])
+    full(prob, p) = remake(prob; p)
+    partial(prob)
+    full(prob, changed)
+
+    # an unchanged value must cost clearly less than a supplied one
+    @test (@allocations partial(prob)) < 0.4 * (@allocations full(prob, changed))
+end
