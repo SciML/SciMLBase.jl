@@ -709,26 +709,29 @@ struct NonlinearAliasSpecifier <: AbstractAliasSpecifier
     end
 end
 
-# Julia versions before 1.12 store the keyword names of a `kwargs...` splat in a
-# `Tuple{Symbol, ...}` field of `Base.Pairs`, which is not `isbits`. Moving the names into
-# the type keeps the storage a `Base.Pairs` with the same behavior.
-struct StaticKwargNames{names} end
-
-Base.length(::StaticKwargNames{names}) where {names} = length(names)
-Base.axes(::StaticKwargNames{names}) where {names} = axes(names)
-Base.eltype(::Type{<:StaticKwargNames}) = Symbol
-function Base.iterate(::StaticKwargNames{names}, state...) where {names}
-    return iterate(names, state...)
-end
-Base.last(::StaticKwargNames{names}) where {names} = last(names)
-Base.Iterators.reverse(::StaticKwargNames{names}) where {names} = Iterators.reverse(names)
-Base.keys(::Base.Pairs{Symbol, <:Any, StaticKwargNames{names}}) where {names} = names
-
 isbits_kwargs(kwargs) = kwargs
-function isbits_kwargs(
-        kwargs::Base.Pairs{Symbol, V, <:Tuple{Symbol, Vararg{Symbol}}, <:NamedTuple{names}}
-    ) where {V, names}
-    return Base.Pairs{Symbol, V}(values(kwargs), StaticKwargNames{names}())
+
+# Before Julia 1.12, keyword pairs store their names in a non-isbits tuple.
+# Define the workaround only when needed, since extending `keys` can
+# invalidate code compiled for Base's keyword pairs.
+@static if !isbitstype(typeof(pairs((; keyword = 1))))
+    struct StaticKwargNames{names} end
+
+    Base.length(::StaticKwargNames{names}) where {names} = length(names)
+    Base.axes(::StaticKwargNames{names}) where {names} = axes(names)
+    Base.eltype(::Type{<:StaticKwargNames}) = Symbol
+    function Base.iterate(::StaticKwargNames{names}, state...) where {names}
+        return iterate(names, state...)
+    end
+    Base.last(::StaticKwargNames{names}) where {names} = last(names)
+    Base.Iterators.reverse(::StaticKwargNames{names}) where {names} = Iterators.reverse(names)
+    Base.keys(::Base.Pairs{Symbol, <:Any, StaticKwargNames{names}}) where {names} = names
+
+    function isbits_kwargs(
+            kwargs::Base.Pairs{Symbol, V, <:Tuple{Symbol, Vararg{Symbol}}, <:NamedTuple{names}}
+        ) where {V, names}
+        return Base.Pairs{Symbol, V}(values(kwargs), StaticKwargNames{names}())
+    end
 end
 
 """
