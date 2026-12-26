@@ -167,6 +167,26 @@ using Plots: Plots, plot
     @test sol10 isa Real
 end
 
+@testset "Buffered ModelingToolkit interpolation" begin
+    @variables x(t) y(t)
+    @mtkcompile sys = System([D(x) ~ 2.0, y ~ 5.0 - 3.0x], t)
+    prob = ODEProblem(sys, [x => 1.0], (0.0, 1.0))
+    sol = solve(prob, Rodas4())
+    ts = [0.75, 0.25]
+
+    out = zeros(2)
+    @test sol(out, ts; idxs = x) === out
+    @test out ≈ [2.5, 1.5]
+    @test sol(out, ts; idxs = y) === out
+    @test out ≈ [-2.5, 0.5]
+
+    buffers = [zeros(2) for _ in ts]
+    @test sol(buffers, ts; idxs = [y, x]) === buffers
+    @test buffers ≈ [[-2.5, 2.5], [0.5, 1.5]]
+    @test sol(out, 0.25; idxs = [y, x]) === out
+    @test out ≈ [0.5, 1.5]
+end
+
 @testset "Plot idxs" begin
     @variables x(t) y(t)
     @parameters p
