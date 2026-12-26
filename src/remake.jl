@@ -67,10 +67,6 @@ function _remake_internal(thing; kwargs...)
     end
 end
 
-function isrecompile(prob::ODEProblem{iip}) where {iip}
-    return (prob.f isa ODEFunction) ? !isfunctionwrapper(prob.f.f) : true
-end
-
 """
     remake(
         prob::AbstractSciMLProblem; u0 = missing, p = missing,
@@ -1731,10 +1727,6 @@ end
 ```
 """
 get_new_A_b(root_indp, f, p, A, b; kw...) = A, b
-
-function varmap_has_var(varmap, var)
-    return haskey(varmap, var) || hasname(var) && haskey(varmap, getname(var))
-end
 
 function varmap_get(varmap, var, default = nothing)
     if haskey(varmap, var)
