@@ -225,18 +225,24 @@ end
 
 function hold_discrete(disc_u, disc_t, t::Number, continuity = :right)
     val = _hold_discrete(disc_u, disc_t, t, continuity)
-    return DiffEqArray([val], [t])
+    return held_samples([val], [t])
 end
 
 function hold_discrete(disc_u, disc_t, t::AbstractVector{<:Number}, continuity = :right)
-    return DiffEqArray(_hold_discrete.((disc_u,), (disc_t,), t, continuity), t)
+    return held_samples(_hold_discrete.((disc_u,), (disc_t,), t, continuity), t)
+end
+
+held_samples(values, times) = DiffEqArray(values, times)
+# A projected partition holds heterogeneous samples, as in as_diffeq_array.
+function held_samples(values::AbstractVector{<:TupleOfArraysWrapper}, times)
+    return DiffEqArray(values, times, (1, 1))
 end
 
 function get_interpolated_discretes(sol::AbstractODESolution, t, deriv, continuity)
     is_parameter_timeseries(sol) == Timeseries() || return nothing
 
-    discs::ParameterTimeseriesCollection = get_parameter_timeseries_collection(sol)
-    interp_discs = map(discs) do partition
+    discs::ParameterTimeseriesCollection = interpolation_history(sol)
+    interp_discs = map_partition_buffers(discs) do partition
         hold_discrete(partition.u, partition.t, t, continuity)
     end
     return ParameterTimeseriesCollection(interp_discs, parameter_values(discs))
@@ -335,12 +341,12 @@ function (sol::AbstractODESolution)(
         return getp(sol, idxs)(ps)
     end
     if is_parameter_timeseries(sol) == Timeseries() && is_discrete_expression(sol, idxs)
-        discs::ParameterTimeseriesCollection = get_parameter_timeseries_collection(sol)
+        discs::ParameterTimeseriesCollection = interpolation_history(sol)
         ps = parameter_values(discs)
         for ts_idx in eachindex(discs)
             partition = discs[ts_idx]
             interp_val = _hold_discrete(partition.u, partition.t, t, continuity)
-            ps = with_updated_parameter_timeseries_values(sol, ps, ts_idx => interp_val)
+            ps = update_discrete(sol, ps, ts_idx, interp_val)
         end
     end
     state = ProblemState(; u = sol.interp(t, nothing, deriv, ps, continuity), p = ps, t)
@@ -361,12 +367,12 @@ function (sol::AbstractODESolution)(
     error_if_observed_derivative(sol, idxs, deriv)
     ps = parameter_values(sol)
     if is_parameter_timeseries(sol) == Timeseries() && is_discrete_expression(sol, idxs)
-        discs::ParameterTimeseriesCollection = get_parameter_timeseries_collection(sol)
+        discs::ParameterTimeseriesCollection = interpolation_history(sol)
         ps = parameter_values(discs)
         for ts_idx in eachindex(discs)
             partition = discs[ts_idx]
             interp_val = _hold_discrete(partition.u, partition.t, t, continuity)
-            ps = with_updated_parameter_timeseries_values(sol, ps, ts_idx => interp_val)
+            ps = update_discrete(sol, ps, ts_idx, interp_val)
         end
     end
     state = ProblemState(; u = sol.interp(t, nothing, deriv, ps, continuity), p = ps, t)
@@ -393,7 +399,7 @@ function (sol::AbstractODESolution)(
     u = map(eachindex(t)) do ti
         ps = parameter_values(discretes)
         for i in eachindex(discretes)
-            ps = with_updated_parameter_timeseries_values(sol, ps, i => discretes[i, ti])
+            ps = update_discrete(sol, ps, i, discretes[i, ti])
         end
         return getter(ProblemState(; u = interp_sol.u[ti], p = ps, t = t[ti]))
     end
@@ -425,7 +431,7 @@ function (sol::AbstractODESolution)(
     u = map(eachindex(t)) do ti
         ps = parameter_values(discretes)
         for i in eachindex(discretes)
-            ps = with_updated_parameter_timeseries_values(sol, ps, i => discretes[i, ti])
+            ps = update_discrete(sol, ps, i, discretes[i, ti])
         end
         return getter(ProblemState(; u = interp_sol.u[ti], p = ps, t = t[ti]))
     end
@@ -773,34 +779,43 @@ function solution_slice(sol::ODESolution{T, N}, I) where {T, N}
     return @set sol.dense = false
 end
 
+# Index the stored samples directly for projected partitions. DiffEqArray
+# cannot infer their dimensions by indexing a TupleOfArraysWrapper.
+function slice_discrete(disc, idxs)
+    if disc isa DiffEqArray && eltype(disc.u) <: TupleOfArraysWrapper
+        return held_samples(disc.u[idxs], disc.t[idxs])
+    end
+    return disc[idxs]
+end
+
 mask_discretes(::Nothing, _, _...) = nothing
 
 function mask_discretes(
         discretes::ParameterTimeseriesCollection, new_t, ::Union{Int, CartesianIndex}
     )
-    masked_discretes = map(discretes) do disc
+    masked_discretes = map_partition_buffers(discretes) do disc
         i = searchsortedlast(disc.t, new_t)
-        disc[i:i]
+        slice_discrete(disc, i:i)
     end
     return ParameterTimeseriesCollection(masked_discretes, parameter_values(discretes))
 end
 
 function mask_discretes(discretes::ParameterTimeseriesCollection, new_t, ::AbstractRange)
     mint, maxt = extrema(new_t)
-    masked_discretes = map(discretes) do disc
+    masked_discretes = map_partition_buffers(discretes) do disc
         mini = searchsortedfirst(disc.t, mint)
         maxi = searchsortedlast(disc.t, maxt)
-        disc[mini:maxi]
+        slice_discrete(disc, mini:maxi)
     end
     return ParameterTimeseriesCollection(masked_discretes, parameter_values(discretes))
 end
 
 function mask_discretes(discretes::ParameterTimeseriesCollection, new_t, _)
-    masked_discretes = map(discretes) do disc
+    masked_discretes = map_partition_buffers(discretes) do disc
         idxs = map(new_t) do t
             searchsortedlast(disc.t, t)
         end
-        disc[idxs]
+        slice_discrete(disc, idxs)
     end
     return ParameterTimeseriesCollection(masked_discretes, parameter_values(discretes))
 end
