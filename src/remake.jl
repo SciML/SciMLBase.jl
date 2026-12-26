@@ -1857,14 +1857,26 @@ function fill_p(prob, p; defs = nothing, use_defaults = false)
     )
 end
 
+# Array parents are scalarized when the parent index is an array of indices, or
+# when the parent index is a non-array object but every element still has an index.
+function _scalarize_array_sym(prob, sym, index_function)
+    symbolic_type(sym) == ArraySymbolic() || return false
+    index_function(prob, sym) isa AbstractArray && return true
+    seen = false
+    for el in sym
+        seen = true
+        index_function(prob, el) === nothing && return false
+    end
+    return seen
+end
+
 function fill_vars(
         prob, varmap; defs = nothing, use_defaults = false, allsyms, index_function,
         value_function
     )
     scalar_syms = Any[]
     for sym in allsyms
-        if symbolic_type(sym) == ArraySymbolic() &&
-                index_function(prob, sym) isa AbstractArray
+        if _scalarize_array_sym(prob, sym, index_function)
             append!(scalar_syms, sym)
             if defs !== nothing && (defval = varmap_get(defs, sym)) !== nothing
                 defs = Dict{Any, Any}(defs)
@@ -1888,6 +1900,9 @@ function fill_vars(
         # If `k` is an array symbolic, and `[:k => [1.0, 2.0]]` is provided
         if idx isa AbstractArray && symbolic_type(k) == ScalarSymbolic()
             k = [idx_to_vsym[i] for i in idx]
+        elseif symbolic_type(k) == ArraySymbolic() && !(idx isa AbstractArray)
+            # Parent index is a non-array object; expand to the indices of the elements.
+            idx = Any[index_function(prob, kk) for kk in k]
         elseif !(idx isa AbstractArray) || symbolic_type(k) != ArraySymbolic()
             idx = (idx,)
             k = (k,)
