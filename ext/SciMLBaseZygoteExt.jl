@@ -143,7 +143,7 @@ end
                 f.(u, Ref(p), t)
             end
             gs = back(Δ)
-            (u = SciMLBase.saved_state_cotangent(VA, gs[1], VA.u), prob = (p = gs[2],)), nothing
+            (u = SciMLBase.saved_state_cotangents(VA, gs[1], VA.u), prob = (p = gs[2],)), nothing
         elseif i === nothing
             throw(error("Zygote AD of purely-symbolic slicing for observed quantities is not yet supported. Work around this by using `A[sym,i]` to access each element sequentially in the function being differentiated."))
         else

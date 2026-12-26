@@ -393,8 +393,8 @@ end
 
 Map the cotangent `c` of one reconstructed state (see `state_values`) onto the
 layout of the saved sample `u` of `sol`. A state saved more than once receives
-the cotangent only at its last position, the one symbolic queries read. With a
-vector of samples as `u`, map each cotangent in `c` onto the matching sample.
+the cotangent only at its last position, the one symbolic queries read.
+`saved_state_cotangents` does the same for one cotangent per sample.
 """
 function saved_state_cotangent(sol, c, u)
     ss = get_saved_subsystem(sol)
@@ -408,7 +408,7 @@ function saved_state_cotangent(sol, c, u)
     end
     return raw
 end
-function saved_state_cotangent(sol, cotangents::AbstractVector, us::AbstractVector)
+function saved_state_cotangents(sol, cotangents, us)
     return map((c, u) -> saved_state_cotangent(sol, c, u), cotangents, us)
 end
 

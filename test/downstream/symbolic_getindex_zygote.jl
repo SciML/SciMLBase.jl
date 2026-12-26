@@ -150,3 +150,64 @@ end
         end
     end
 end
+
+# A reordered `save_idxs` stores the states in a different column order, so a
+# symbolic read must scatter its cotangent to the column it read from.
+@testset "Reverse-mode symbolic indexing of reordered saved states" begin
+    @variables x(t) y(t) z(t) w(t)
+    @mtkcompile sys = System(
+        [D(x) ~ -x, D(y) ~ -2y, D(z) ~ -3z, w ~ x + 2y + 4z], t
+    )
+    prob = ODEProblem(sys, [x => 1.0, y => 2.0, z => 3.0], (0.0, 1.0))
+    saved = [sys.z, sys.x, sys.y]
+    sol = solve(prob, Tsit5(); saveat = [0.0, 0.5, 1.0], save_idxs = saved)
+    @test sol[sys.x] == map(u -> u[2], sol.u)
+
+    rebuild(sol, u) = SciMLBase.build_solution(
+        sol.prob, sol.alg, sol.t, u; saved_subsystem = sol.saved_subsystem
+    )
+    function raw_fd(f, sol)
+        h = 1.0e-6
+        return map(eachindex(sol.u)) do k
+            map(eachindex(sol.u[k])) do j
+                up = map(copy, sol.u)
+                up[k][j] += h
+                um = map(copy, sol.u)
+                um[k][j] -= h
+                (f(rebuild(sol, up)) - f(rebuild(sol, um))) / 2h
+            end
+        end
+    end
+    sumsq(r) = sum(abs2, reduce(vcat, r))
+
+    losses = (
+        sol -> sumsq(sol[sys.x]),
+        sol -> sumsq(sol[sys.z]),
+        sol -> sumsq(sol[sys.w]),
+        sol -> sumsq(sol[[sys.x, sys.y]]),
+        sol -> sumsq(sol[[sys.z, sys.x]]),
+        sol -> sumsq(sol[sys.x, 2]),
+        sol -> sumsq(sol[[sys.w, sys.y]]),
+    )
+    @testset "loss $n" for (n, loss) in enumerate(losses)
+        expected = raw_fd(loss, sol)
+        zg = Zygote.gradient(loss, sol)[1]
+        @test zg.u ≈ expected atol = 1.0e-5
+        mc = DifferentiationInterface.gradient(loss, AutoMooncake(), sol)
+        @test hasproperty(mc, :fields)
+        @test mc.fields.u ≈ expected atol = 1.0e-5
+    end
+
+    # `rrule`s for a scalar symbol and a symbol with a time index.
+    for (args, loss) in (
+            ((sys.x,), sol -> sumsq(sol[sys.x])),
+            ((sys.z,), sol -> sumsq(sol[sys.z])),
+        )
+        y, pullback = ChainRulesCore.rrule(getindex, sol, args...)
+        du = pullback(2 .* y)[2]
+        @test du ≈ raw_fd(loss, sol) atol = 1.0e-5
+    end
+    y, pullback = ChainRulesCore.rrule(getindex, sol, sys.x, 2)
+    @test ChainRulesCore.unthunk(pullback(2 * y)[2]).u ≈
+        raw_fd(sol -> sol[sys.x, 2]^2, sol) atol = 1.0e-5
+end
