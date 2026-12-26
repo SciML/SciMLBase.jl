@@ -142,7 +142,7 @@ const _ei_nonpublic_third_party = (
     # Zygote / ZygoteRules cotangent-accumulation internals used by the ensemble and
     # observed-function adjoints.
     :ZygoteRuleConfig, :_pullback, :_tryreverse, :accum, :accum_param, :nt_nothing,
-    :pair, :unzip,
+    :unzip,
     # PartialFunctions' partially-applied function type, and the Python `list` builtin.
     :PartialFunction, :list,
 )
