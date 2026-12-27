@@ -1,6 +1,6 @@
 name = "SciMLBase"
 uuid = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
-version = "3.63.7"
+version = "3.63.8"
 authors = ["Chris Rackauckas <accounts@chrisrackauckas.com> and contributors"]
 
 [deps]
@@ -112,7 +112,7 @@ FindFirstFunctions = "3"
 FunctionWrappersWrappers = "1.9"
 GeometryBasics = "0.5.11"
 IteratorInterfaceExtensions = "^1"
-JLArrays = "0.5"
+JLArrays = "0.2, 0.3, 0.4, 0.5"
 LinearAlgebra = "1.10"
 Logging = "1.10"
 LoggingExtras = "1.2"
