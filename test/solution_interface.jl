@@ -249,23 +249,35 @@ end
 
 # Only one of the two clocks has a buffer on this span, so the field name
 # is the only hint to the clock it belongs to.
-struct PairedClocks{S}
+struct PairedClocks{S, F}
     cache::S
     active::Symbol
+    update::F
 end
 SymbolicIndexingInterface.symbolic_container(sys::PairedClocks) = sys.cache
 function SciMLBase.create_parameter_timeseries_collection(sys::PairedClocks, ps, tspan)
     values = sys.active === :event ? [7.0, 8.0] : [11.0, 12.0]
     buffer = DiffEqArray([values], [first(tspan)])
-    return ParameterTimeseriesCollection(NamedTuple{(sys.active,)}((buffer,)), copy(ps))
+    cache = ps isa Vector ? copy(ps) : ps
+    return ParameterTimeseriesCollection(NamedTuple{(sys.active,)}((buffer,)), cache)
 end
 function SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
-        ::PairedClocks, ps, args::Pair...
+        sys::PairedClocks, ps, args::Pair...
     )
     for (id, value) in args
-        id in (:event, 1) ? (ps[1:2] = value) : (ps[3:4] = value)
+        ps = sys.update(ps, id, value)
     end
     return ps
+end
+
+function paired_clock_solution(update, ps, saved, active = :event)
+    PTI = SymbolicIndexingInterface.ParameterTimeseriesIndex
+    clocks = Dict(:p => PTI(1, 1), :p2 => PTI(1, 2), :q => PTI(2, 1), :r => PTI(2, 2))
+    cache = SymbolCache([:x, :y], [:p, :p2, :q, :r], :t; timeseries_parameters = clocks)
+    f = ODEFunction((u, p, t) -> u; sys = PairedClocks(cache, active, update))
+    prob = ODEProblem(f, [3.0, 4.0], (1.0, 2.0), ps)
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, saved)
+    return SciMLBase.build_solution(prob, nothing, [1.0, 2.0], [[4.0], [5.0]]; saved_subsystem = ss)
 end
 
 @testset "Unsaved parameters stay out of a history without a buffer for every clock" for (active, saved, expected) in (
@@ -277,13 +289,10 @@ end
         (:other, [:y, :q], [0.0, 0.0, 0.0, 0.0]),
         (:other, [:y, :q, :r], [0.0, 0.0, 11.0, 12.0]),
     )
-    PTI = SymbolicIndexingInterface.ParameterTimeseriesIndex
-    clocks = Dict(:p => PTI(1, 1), :p2 => PTI(1, 2), :q => PTI(2, 1), :r => PTI(2, 2))
-    cache = SymbolCache([:x, :y], [:p, :p2, :q, :r], :t; timeseries_parameters = clocks)
-    f = ODEFunction((u, p, t) -> u; sys = PairedClocks(cache, active))
-    prob = ODEProblem(f, [3.0, 4.0], (1.0, 2.0), zeros(4))
-    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, saved)
-    sol = SciMLBase.build_solution(prob, nothing, [1.0, 2.0], [[4.0], [5.0]]; saved_subsystem = ss)
+    sol = paired_clock_solution(zeros(4), saved, active) do ps, id, value
+        id in (:event, 1) ? (ps[1:2] = value) : (ps[3:4] = value)
+        return ps
+    end
     @test SymbolicIndexingInterface.parameter_values_at_time(sol, sol, 1.0) == expected
     for (i, name) in enumerate((:p, :p2, :q, :r))
         @test sol(1.0; idxs = name) == expected[i]
@@ -294,6 +303,65 @@ end
     stored = SymbolicIndexingInterface.parameter_values(sol.discretes)
     for (i, name) in enumerate((:p, :p2, :q, :r))
         name in saved || @test stored[i] == 0.0
+    end
+end
+
+mutable struct ReadOnlyClockParams{N}
+    data::NTuple{N, Float64}
+end
+SymbolicIndexingInterface.parameter_values(p::ReadOnlyClockParams) = p.data
+function SymbolicIndexingInterface.parameter_values(
+        p::@NamedTuple{event::ReadOnlyClockParams{2}, other::ReadOnlyClockParams{2}}
+    )
+    return (p.event.data..., p.other.data...)
+end
+named_clock_params(p) = (event = ReadOnlyClockParams(p[1:2]), other = ReadOnlyClockParams(p[3:4]))
+
+@testset "Unplaced clock replay" begin
+    initial = (1.0, 2.0, 3.0, 4.0)
+    @testset "Functional updates" for make in (SVector{4}, identity, named_clock_params, ReadOnlyClockParams),
+            saved in ([:y, :p, :p2], [:y, :q, :r])
+        sol = paired_clock_solution(make(initial), saved) do ps, id, value
+            p = SymbolicIndexingInterface.parameter_values(ps)
+            return make((value..., p[3], p[4]))
+        end
+        expected = :p in saved ? (7.0, 8.0, 3.0, 4.0) : initial
+        updated = SymbolicIndexingInterface.parameter_values_at_time(sol, sol, 1.0)
+        @test updated isa typeof(sol.prob.p)
+        @test Tuple(SymbolicIndexingInterface.parameter_values(updated)) == expected
+        for (i, name) in enumerate((:p, :p2, :q, :r))
+            @test sol(1.0; idxs = name) == expected[i]
+            @test sol([1.0]; idxs = name).u == [expected[i]]
+        end
+    end
+
+    @testset "A buffer spanning saved and unsaved clocks" begin
+        sol = paired_clock_solution(initial, [:y, :p, :p2]) do ps, id, value
+            return (value..., 11.0, 12.0)
+        end
+        @test SymbolicIndexingInterface.parameter_values_at_time(sol, sol, 1.0) == (7.0, 8.0, 3.0, 4.0)
+    end
+
+    @testset "Shallow parameter cache" for fail in (false, true)
+        ps = [[x, x + 0.5] for x in initial]
+        aliases = copy(ps)
+        original = deepcopy(ps)
+        sol = paired_clock_solution(ps, [:y, :q, :r]) do params, id, value
+            for (i, x) in enumerate(value)
+                params[i] .= (x, x + 0.5)
+            end
+            fail && throw(ArgumentError("invalid event"))
+            return params
+        end
+        cache = SymbolicIndexingInterface.parameter_values(sol.discretes)
+        if fail
+            @test_throws ArgumentError sol([1.0]; idxs = :q)
+        else
+            @test sol([1.0]; idxs = :q).u == [[3.0, 3.5]]
+        end
+        @test sol.prob.p == cache == aliases == original
+        @test SymbolicIndexingInterface.parameter_values(sol.discretes) === cache
+        @test all(i -> sol.prob.p[i] === cache[i] === aliases[i], eachindex(ps))
     end
 end
 

@@ -621,35 +621,38 @@ function update_unplaced_clock(provider, ps, clock::UnplacedClock, val)
     end
 end
 
-# Parameter indexes of the time-series parameters outside the saved clocks.
-function unsaved_timeseries_parameter_indexes(sys, saved)
-    syms = parameter_symbols_or_nothing(sys)
-    syms === nothing && return ()
-    return [
-        parameter_index(sys, sym) for sym in syms
-            if (idx = timeseries_parameter_index(sys, sym)) !== nothing &&
-            !(idx.timeseries_idx in saved)
-    ]
-end
-
-# The clock of an unplaced buffer is unknown. It can only be applied whole,
-# so it is dropped once any clock is saved in part or none is saved. The
-# whole buffer may include parameters that were not saved, which keep
-# their original values.
+# An unplaced buffer cannot be projected when a clock is only partly saved.
 function update_unplaced_clock(sswf::SavedSubsystemWithFallback, ps, clock::UnplacedClock, val)
     ss = sswf.saved_subsystem
     saved = ss.identity_partitions
-    saved === nothing && return update_unplaced_clock(sswf.fallback, ps, clock, val)
-    isempty(saved) && return ps
-    templates = ss.timeseries_partition_templates
-    templates === nothing || isempty(templates) || return ps
-    unsaved = unsaved_timeseries_parameter_indexes(sswf.fallback, saved)
-    originals = [deepcopy(parameter_values(ps, idx)) for idx in unsaved]
-    ps = update_unplaced_clock(sswf.fallback, ps, clock, val)
-    for (idx, original) in zip(unsaved, originals)
-        set_parameter!(ps, original, idx)
+    if saved !== nothing
+        isempty(saved) && return ps
+        templates = ss.timeseries_partition_templates
+        templates === nothing || isempty(templates) || return ps
     end
-    return ps
+
+    # The provider may mutate arrays shared by the cache and the problem.
+    updated = update_unplaced_clock(sswf.fallback, deepcopy(ps), clock, val)
+    saved === nothing && return updated
+    syms = parameter_symbols_or_nothing(sswf.fallback)
+    syms === nothing && return updated
+    changed = eltype(syms)[]
+    unsaved_changed = false
+    for sym in syms
+        idx = timeseries_parameter_index(sswf.fallback, sym)
+        idx === nothing && continue
+        i = parameter_index(sswf.fallback, sym)
+        isequal(parameter_values(ps, i), parameter_values(updated, i)) && continue
+        if idx.timeseries_idx in saved
+            push!(changed, sym)
+        else
+            unsaved_changed = true
+        end
+    end
+    unsaved_changed || return updated
+    isempty(changed) && return ps
+    vals = [parameter_values(updated, parameter_index(sswf.fallback, sym)) for sym in changed]
+    return remake_buffer(sswf.fallback, ps, changed, vals)
 end
 
 update_discrete(sol, ps, key, val) = with_updated_parameter_timeseries_values(sol, ps, key => val)
