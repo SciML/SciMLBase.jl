@@ -23,6 +23,15 @@ end
     @test !isempty(converted)
 end
 
+@testset "Makie axis dimensionality for ODESolution" begin
+    using Makie
+    @test Makie.lines(sol; idxs = (1, 2, 3)).axis isa Makie.LScene
+    @test Makie.lines(sol; idxs = [1, 2, 3]).axis isa Makie.Axis
+    @test Makie.lines(sol; idxs = [(1, 2, 3), (3, 2, 1)]).axis isa Makie.LScene
+    @test Makie.lines(sol; idxs = ((x, y) -> (x, y, x + y), 1, 2)).axis isa Makie.LScene
+    @test Makie.lines(sol; idxs = (1, 2, 3), axis = (; type = Makie.Axis3)).axis isa Makie.Axis3
+end
+
 @testset "Makie scalar ODESolution plots time, not indices" begin
     using Makie
     scalar_sol = solve(ODEProblem((u, p, t) -> -u, 1.0, (0.0, 1.0)), Tsit5())
