@@ -1900,6 +1900,7 @@ function fill_vars(
     # An array symbol can have one index of the provider's own type instead of an array of
     # indices. If `varmap` sets an element of such an array, split it into its elements.
     split_idxs = anydict()
+    split_arrays = Set{Any}()
     # the indices of the elements of the array symbols that have their own entry below
     array_idxs = anydict()
     if !isempty(unknown_idxs)
@@ -1909,6 +1910,7 @@ function fill_vars(
                 idxs = [index_function(prob, element) for element in collect(sym)]
                 if any(in(unknown_idxs), idxs)
                     split_idxs[index_function(prob, sym)] = array_idxs[sym] = idxs
+                    push!(split_arrays, sym)
                     defs = scalarize_symbol!(scalar_syms, defs, sym)
                     continue
                 end
@@ -1972,15 +1974,16 @@ function fill_vars(
         v === nothing && continue
         newvals[k] = v
     end
-    # An array with an element set on its own has the same values as its elements, for the
-    # expressions that depend on the array. A split array is set as a whole, as a parameter
-    # buffer may hold it as one value. Values that stay symbolic are left to the elements.
+    # Expressions that reference the whole array see the element overrides.
     filter!(((_, idxs),) -> any(in(element_idxs), idxs), array_idxs)
-    isempty(array_idxs) && return newvals
+    isempty(array_idxs) && return newvals, nothing
     arrays = anydict(k => [idx_to_val[idx] for idx in idxs] for (k, idxs) in array_idxs)
     foreach(k -> delete!(newvals, k), keys(arrays))
-    if any(is_symbolic_value, values(newvals)) && detect_cycles(prob, newvals, allsyms)
-        throw(CyclicDependencyError(newvals, allsyms))
+    if any(is_symbolic_value, values(newvals))
+        dependencies = merge(newvals, arrays)
+        if detect_cycles(prob, dependencies, allsyms)
+            throw(CyclicDependencyError(dependencies, allsyms))
+        end
     end
     # An array can depend on another one, so repeat until no further array is known.
     resolved = true
@@ -1991,7 +1994,7 @@ function fill_vars(
             vals = [is_symbolic_value(v) ? symbolic_evaluate(v, newvals) : v for v in vals]
             arrays[k] = vals
             any(is_symbolic_value, vals) && continue
-            newvals[k] = convert.(mapreduce(typeof, promote_type, vals), vals)
+            newvals[k] = vals
             resolved = true
         end
     end
@@ -2003,10 +2006,28 @@ function fill_vars(
         end
     end
     for (k, idxs) in array_idxs
-        haskey(newvals, k) && !isempty(split_idxs) || continue
-        foreach(idx -> delete!(newvals, idx_to_vsym[idx]), idxs)
+        array_idxs[k] = k in split_arrays ? map(Base.Fix1(getindex, idx_to_vsym), idxs) : nothing
     end
-    return newvals
+    return newvals, array_idxs
+end
+
+function remake_symbolic_buffer(prob, buffer, (varmap, arrays))
+    arrays === nothing && return remake_buffer(prob, buffer, keys(varmap), values(varmap))
+
+    # A whole-array slot may need to exist before the provider can write its elements.
+    idxs = Any[]
+    vals = Any[]
+    for (k, elements) in arrays
+        elements === nothing && continue
+        push!(idxs, k)
+        push!(vals, map(Base.Fix1(getindex, varmap), elements))
+    end
+    for (k, v) in varmap
+        haskey(arrays, k) && continue
+        push!(idxs, k)
+        push!(vals, v)
+    end
+    return remake_buffer(prob, buffer, idxs, vals)
 end
 
 struct CyclicDependencyError <: Exception
@@ -2022,9 +2043,10 @@ function Base.showerror(io::IO, err::CyclicDependencyError)
     return println(io, "While trying to solve for variables: ", err.vars)
 end
 
-function _updated_u0_p_symmap(prob, u0, ::Val{true}, p, ::Val{false}, t0)
+function _updated_u0_p_symmap(prob, u0_map, ::Val{true}, p, ::Val{false}, t0)
+    u0 = first(u0_map)
     isdep = any(symbolic_type(v) !== NotSymbolic() for (_, v) in u0)
-    isdep || return remake_buffer(prob, state_values(prob), keys(u0), values(u0)), p
+    isdep || return remake_symbolic_buffer(prob, state_values(prob), u0_map), p
 
     if detect_cycles(prob, u0, variable_symbols(prob))
         throw(CyclicDependencyError(u0, variable_symbols(prob)))
@@ -2034,7 +2056,7 @@ function _updated_u0_p_symmap(prob, u0, ::Val{true}, p, ::Val{false}, t0)
     end
 
     isdep = any(symbolic_type(v) !== NotSymbolic() for (_, v) in u0)
-    isdep || return remake_buffer(prob, state_values(prob), keys(u0), values(u0)), p
+    isdep || return remake_symbolic_buffer(prob, state_values(prob), u0_map), p
 
     # FIXME: need to provide `u` since the observed function expects it.
     # This is sort of an implicit dependency on MTK. The values of `u` won't actually be
@@ -2046,12 +2068,13 @@ function _updated_u0_p_symmap(prob, u0, ::Val{true}, p, ::Val{false}, t0)
     for (k, v) in u0
         u0[k] = symbolic_type(v) === NotSymbolic() ? v : getsym(prob, v)(temp_state)
     end
-    return remake_buffer(prob, state_values(prob), keys(u0), values(u0)), p
+    return remake_symbolic_buffer(prob, state_values(prob), u0_map), p
 end
 
-function _updated_u0_p_symmap(prob, u0, ::Val{false}, p, ::Val{true}, t0)
+function _updated_u0_p_symmap(prob, u0, ::Val{false}, p_map, ::Val{true}, t0)
+    p = first(p_map)
     isdep = any(symbolic_type(v) !== NotSymbolic() for (_, v) in p)
-    isdep || return u0, remake_buffer(prob, parameter_values(prob), keys(p), values(p))
+    isdep || return u0, remake_symbolic_buffer(prob, parameter_values(prob), p_map)
 
     if detect_cycles(prob, p, parameter_symbols(prob))
         throw(CyclicDependencyError(p, parameter_symbols(prob)))
@@ -2061,7 +2084,7 @@ function _updated_u0_p_symmap(prob, u0, ::Val{false}, p, ::Val{true}, t0)
     end
 
     isdep = any(symbolic_type(v) !== NotSymbolic() for (_, v) in p)
-    isdep || return u0, remake_buffer(prob, parameter_values(prob), keys(p), values(p))
+    isdep || return u0, remake_symbolic_buffer(prob, parameter_values(prob), p_map)
 
     # FIXME: need to provide `p` since the observed function expects an `MTKParameters`
     # this is sort of an implicit dependency on MTK. The values of `p` won't actually be
@@ -2073,16 +2096,18 @@ function _updated_u0_p_symmap(prob, u0, ::Val{false}, p, ::Val{true}, t0)
     for (k, v) in p
         p[k] = symbolic_type(v) === NotSymbolic() ? v : getsym(prob, v)(temp_state)
     end
-    return u0, remake_buffer(prob, parameter_values(prob), keys(p), values(p))
+    return u0, remake_symbolic_buffer(prob, parameter_values(prob), p_map)
 end
 
-function _updated_u0_p_symmap(prob, u0, ::Val{true}, p, ::Val{true}, t0)
+function _updated_u0_p_symmap(prob, u0_map, ::Val{true}, p_map, ::Val{true}, t0)
+    u0 = first(u0_map)
+    p = first(p_map)
     isu0dep = any(symbolic_type(v) !== NotSymbolic() for (_, v) in u0)
     ispdep = any(symbolic_type(v) !== NotSymbolic() for (_, v) in p)
 
     if !isu0dep && !ispdep
-        return remake_buffer(prob, state_values(prob), keys(u0), values(u0)),
-            remake_buffer(prob, parameter_values(prob), keys(p), values(p))
+        return remake_symbolic_buffer(prob, state_values(prob), u0_map),
+            remake_symbolic_buffer(prob, parameter_values(prob), p_map)
     end
 
     varmap = merge(u0, p)
@@ -2109,8 +2134,8 @@ function _updated_u0_p_symmap(prob, u0, ::Val{true}, p, ::Val{true}, t0)
         end
         p[k] = v
     end
-    return remake_buffer(prob, state_values(prob), keys(u0), values(u0)),
-        remake_buffer(prob, parameter_values(prob), keys(p), values(p))
+    return remake_symbolic_buffer(prob, state_values(prob), u0_map),
+        remake_symbolic_buffer(prob, parameter_values(prob), p_map)
 end
 
 """

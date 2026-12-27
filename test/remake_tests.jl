@@ -407,12 +407,12 @@ a = Remake_Test1(p = 1)
     end
     prob = ODEProblem(ODEFunction(foo; sys), [1.5, 2.5], (0.0, 1.0), [3.5, 4.5])
     u0 = Dict(:x2 => 2)
-    newu0 = SciMLBase.fill_u0(prob, u0; defs = default_values(sys))
+    newu0, _ = SciMLBase.fill_u0(prob, u0; defs = default_values(sys))
     @test length(newu0) == 2
     @test get(newu0, :x, 0) == 2
     @test get(newu0, :y, 0) == 2.5
     p = Dict(:a2 => 3)
-    newp = SciMLBase.fill_p(prob, p; defs = default_values(sys))
+    newp, _ = SciMLBase.fill_p(prob, p; defs = default_values(sys))
     @test length(newp) == 2
     @test get(newp, :a, 0) == 3
     @test get(newp, :b, 0) == 4.5
@@ -475,6 +475,35 @@ SymbolicIndexingInterface.parameter_symbols(sys::RemakeArraySystem) = sys.parame
         changed = remake(prob; u0 = [:y => 7.0], p = [:b => 8.0], use_defaults = true)
         @test changed.u0 == [30.0; fill(10.0, n - 1); 7.0]
         @test changed.p == [40.0; fill(20.0, n - 1); 8.0]
+    end
+
+    @testset "exact values in a tuple buffer" begin
+        a = RemakeArraySymbol([:a1, :a2])
+        cache = SymbolCache([:x], Dict{Any, Any}(a => [1, 2], :a1 => 1, :a2 => 2), :t)
+        sys = RemakeArraySystem(cache, [:x], [a])
+        prob = ODEProblem(ODEFunction((u, p, t) -> u; sys), [1.0], (0.0, 1.0), (1.0f0, 1 // 3))
+        whole = a => Any[1.0f0, 1 // 3]
+        element = a[1] => 1.0f0
+        for p in ([whole], [element], [whole, element], [element, whole])
+            changed = remake(prob; p)
+            @test changed.p === (1.0f0, 1 // 3)
+        end
+    end
+
+    @testset "separate whole-array and element slots" begin
+        a = RemakeArraySymbol([:a1, :a2])
+        cache = SymbolCache([:x], Dict{Any, Int}(a => 1, :a1 => 2, :a2 => 3), :t)
+        sys = RemakeArraySystem(cache, [:x], [a])
+        prob = ODEProblem(ODEFunction((u, p, t) -> u; sys), [1.0], (0.0, 1.0), Any[[10, 20], 10, 20])
+        whole = a => [30, 40]
+        element = a[1] => 8
+        for (p, second) in (([element], 20), ([whole, element], 40), ([element, whole], 40))
+            changed = remake(prob; p)
+            @test getp(prob, a)(changed) == [8, second]
+            @test getp(prob, a[1])(changed) == 8
+            @test getp(prob, a[2])(changed) == second
+        end
+        @test prob.p == Any[[10, 20], 10, 20]
     end
 end
 

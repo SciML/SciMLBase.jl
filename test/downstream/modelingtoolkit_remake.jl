@@ -606,11 +606,19 @@ end
     @test remade([m[1] => 4.0, k[1, 1] => sum(m), c => sum(k)]) ==
         [[9.0; 2.0;;], [4.0, 2.0, 3.0], 11.0, [1, 2]]
     @test remade([m[1] => 2x[1], c => sum(m)]) == [K, [10.0, 2.0, 3.0], 15.0, [1, 2]]
-    @test remade([m => 10M, m[1] => 2x[1], c => sum(m)]) ==
+    @test remade([m => [77.0, 20.0, 30.0], m[1] => 2x[1], c => sum(m)]) ==
         [K, [10.0, 20.0, 30.0], 60.0, [1, 2]]
     @test remade([m[1] => 2x[1], c => sum(m)]; u0 = [x[1] => 1.0]) ==
         [K, [2.0, 2.0, 3.0], 7.0, [1, 2]]
     @test_throws SciMLBase.CyclicDependencyError remake(prob; p = [m[1] => 2c, c => m[1]])
+    for p in (
+            [m[1] => 2c, c => sum(m)],
+            [m => 10M, m[1] => 2c, c => sum(m)],
+            [m[1] => sum(m)],
+            [m[1] => sum(k), k[1, 1] => sum(m)],
+        )
+        @test_throws SciMLBase.CyclicDependencyError remade(p; build_initializeprob = false)
+    end
 
     dual = ForwardDiff.Dual(3.0, 1.0)
     prob2 = remake(prob; p = [k[1, 1] => dual], build_initializeprob = false)
