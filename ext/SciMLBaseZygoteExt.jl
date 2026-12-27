@@ -33,7 +33,8 @@ import SciMLStructures
     val = getfield(prob, f)
     function problem_literal_getfield_pullback(Δ)
         Zygote.accum_param(__context__, val, Δ) === nothing && return (nothing, nothing)
-        ((; Zygote.nt_nothing(prob)..., NamedTuple{(f,)}((Δ,))...), nothing)
+        name = f isa Integer ? fieldname(typeof(prob), f) : f
+        ((; Zygote.nt_nothing(prob)..., name => Δ), nothing)
     end
     val, problem_literal_getfield_pullback
 end
