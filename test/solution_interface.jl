@@ -342,11 +342,13 @@ named_clock_params(p) = (event = ReadOnlyClockParams(p[1:2]), other = ReadOnlyCl
         @test SymbolicIndexingInterface.parameter_values_at_time(sol, sol, 1.0) == (7.0, 8.0, 3.0, 4.0)
     end
 
-    @testset "Shallow parameter cache" for fail in (false, true)
+    @testset "Shallow parameter cache" for (saved, fail) in (
+            ([:y, :q, :r], false), ([:y, :p, :p2], false), ([:y, :q, :r], true),
+        )
         ps = [[x, x + 0.5] for x in initial]
         aliases = copy(ps)
         original = deepcopy(ps)
-        sol = paired_clock_solution(ps, [:y, :q, :r]) do params, id, value
+        sol = paired_clock_solution(ps, saved) do params, id, value
             for (i, x) in enumerate(value)
                 params[i] .= (x, x + 0.5)
             end
@@ -358,6 +360,13 @@ named_clock_params(p) = (event = ReadOnlyClockParams(p[1:2]), other = ReadOnlyCl
             @test_throws ArgumentError sol([1.0]; idxs = :q)
         else
             @test sol([1.0]; idxs = :q).u == [[3.0, 3.5]]
+            updated = SymbolicIndexingInterface.parameter_values_at_time(sol, sol, 1.0)
+            if :p in saved
+                @test updated[1] == [7.0, 7.5]
+                @test updated[3] === aliases[3]
+            else
+                @test updated[1] === aliases[1]
+            end
         end
         @test sol.prob.p == cache == aliases == original
         @test SymbolicIndexingInterface.parameter_values(sol.discretes) === cache

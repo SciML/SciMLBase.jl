@@ -634,6 +634,18 @@ function update_unplaced_clock(sswf::SavedSubsystemWithFallback, ps, clock::Unpl
     # The provider may mutate arrays shared by the cache and the problem.
     updated = update_unplaced_clock(sswf.fallback, deepcopy(ps), clock, val)
     saved === nothing && return updated
+
+    # A shallow copy keeps references to unsaved nested arrays intact.
+    if ps isa Vector && updated isa typeof(ps) && ss.timeseries_idx_to_param_idx !== nothing
+        result = ps
+        for i in values(ss.timeseries_idx_to_param_idx)
+            isequal(ps[i], updated[i]) && continue
+            result === ps && (result = copy(ps))
+            result[i] = updated[i]
+        end
+        return result
+    end
+
     syms = parameter_symbols_or_nothing(sswf.fallback)
     syms === nothing && return updated
     changed = eltype(syms)[]
