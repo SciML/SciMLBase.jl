@@ -114,7 +114,8 @@ const _ei_own_internals = (
     :_reshape, :add_labels!, :anyeltypedual, :build_linear_solution, :checkkwargs,
     :diffeq_to_arrays, :getobserved, :handle_distribution_u0, :interpret_vars,
     :isdistribution, :isdualtype,
-    :reduce_tup, :responsible_map, :sse, :tmap, :totallength,
+    :reduce_tup, :report_integrator_failure, :responsible_map, :sse, :tmap, :totallength,
+    :warn_controller_kwargs,
 )
 
 # Names the extensions must reach for that their *owners* have not declared public.
@@ -123,7 +124,8 @@ const _ei_own_internals = (
 const _ei_nonpublic_third_party = (
     # Enzyme's rule and activity interface (EnzymeCore.EnzymeRules) plus the `Core.kwcall`
     # entry point a keyword-argument method must be marked inactive through.
-    :augmented_primal, :reverse, :inactive_kwarg, :inactive_noinl, :inactive_type, :kwcall,
+    :augmented_primal, :reverse, :inactive, :inactive_kwarg, :inactive_noinl, :inactive_type,
+    :kwcall,
     # ForwardDiff's dual-number internals and the DiffResults buffer type it pairs
     # with, needed to opt AD configuration objects out of dual detection.
     :AbstractConfig, :Dual, :partials, :value, :DiffResult,

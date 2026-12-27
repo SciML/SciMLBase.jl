@@ -228,7 +228,7 @@ function SciMLBase.get_updated_symbolic_problem(
 end
 ```
 """
-function get_updated_symbolic_problem(indp, prob; kw...)
+function get_updated_symbolic_problem(indp, prob; u0 = nothing, p = nothing, kw...)
     return prob
 end
 

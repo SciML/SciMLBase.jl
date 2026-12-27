@@ -3,7 +3,8 @@ module SciMLBaseEnzymeExt
 using SciMLBase: SciMLBase, AbstractSensitivityAlgorithm, AbstractDEAlgorithm,
     AbstractSciMLProblem, AbstractSciMLFunction, remake,
     AbstractDifferentiableDiscretizationMetadata, AbstractPDESolution,
-    AbstractTimeseriesSolution, pde_index_cotangent, pde_call_cotangent
+    AbstractTimeseriesSolution, pde_index_cotangent, pde_call_cotangent,
+    check_error, checkkwargs, report_integrator_failure, warn_controller_kwargs
 import CommonSolve
 import Enzyme: EnzymeRules
 using Enzyme: Active, Annotation, Const, Duplicated, DuplicatedNoNeed, MixedDuplicated,
@@ -89,6 +90,16 @@ EnzymeRules.inactive_kwarg(
 EnzymeRules.inactive_noinl(
     ::typeof(Core.kwcall), ::Any, ::typeof(remake), ::AbstractSciMLFunction, args...,
 ) = true
+
+# Discrete error checks, failure diagnostics, and keyword validation have zero
+# derivative with respect to continuous inputs. Marking them `inactive` (which
+# also blocks inlining) keeps Enzyme from differentiating diagnostic formatting
+# and logging paths inside solver loops.
+EnzymeRules.inactive(::typeof(check_error), args...) = nothing
+EnzymeRules.inactive(::typeof(report_integrator_failure), args...) = nothing
+EnzymeRules.inactive(::typeof(checkkwargs), args...) = nothing
+EnzymeRules.inactive(::typeof(Core.kwcall), ::Any, ::typeof(checkkwargs), args...) = nothing
+EnzymeRules.inactive(::typeof(warn_controller_kwargs), args...) = nothing
 
 # =============================================================================
 # PDE solution wrappers

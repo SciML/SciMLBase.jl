@@ -263,8 +263,13 @@ function ODEProblem(f, u0, tspan, p = NullParameters(); kwargs...)
     iip = isinplace(f, 4)
     _u0 = prepare_initial_state(u0)
     _tspan = promote_tspan(tspan)
-    _f = ODEFunction{iip, DEFAULT_SPECIALIZATION}(f)
-    return ODEProblem(_f, _u0, _tspan, p; kwargs...)
+    return if iip
+        _f = ODEFunction{true, DEFAULT_SPECIALIZATION}(f)
+        ODEProblem(_f, _u0, _tspan, p; kwargs...)
+    else
+        _f = ODEFunction{false, DEFAULT_SPECIALIZATION}(f)
+        ODEProblem(_f, _u0, _tspan, p; kwargs...)
+    end
 end
 
 """
