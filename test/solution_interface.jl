@@ -7,7 +7,7 @@ import SymbolicIndexingInterface
 using SymbolicIndexingInterface:
     ParameterTimeseriesCollection, ParameterTimeseriesIndex, SymbolCache, Timeseries,
     get_parameter_timeseries_collection,
-    is_observed, is_parameter_timeseries, is_variable
+    is_observed, is_parameter_timeseries, is_variable, state_values
 
 struct ConvertibleRetcode
     value::ReturnCode.T
@@ -598,4 +598,139 @@ end
     ss = SciMLBase.SavedSubsystem(sc, p, [:x])
     @test ss isa SciMLBase.SavedSubsystem
     @test SciMLBase.get_saved_state_idxs(ss) == [1]
+end
+
+@testset "Symbolic save_idxs preserve state order" begin
+    sys = SymbolCache([:x, :y, :z], [], :t)
+    f = ODEFunction((u, p, t) -> -u; sys)
+    prob = ODEProblem(f, [1.0, 2.0, 3.0], (0.0, 1.0))
+    u = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+    for (syms, expected) in (
+            ([:x, :y, :z], [1, 2, 3]),
+            ([:z, :y, :x], [3, 2, 1]),
+            ([:z, :x, :z], [3, 1, 3]),
+        )
+        idxs, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, syms)
+        @test idxs == expected
+        if expected == [1, 2, 3]
+            @test ss === nothing
+        else
+            @test SciMLBase.get_saved_state_idxs(ss) == expected
+        end
+        sol = SciMLBase.build_solution(
+            prob, :NoAlgorithm, [0.0, 1.0], [v[idxs] for v in u]; saved_subsystem = ss
+        )
+        @test sol[:x] == [1.0, 4.0]
+        @test sol[:z] == [3.0, 6.0]
+    end
+end
+
+@testset "Repeated integer save_idxs keep every saved position" begin
+    sys = SymbolCache([:x, :y, :z], [], :t)
+    prob = ODEProblem(ODEFunction((u, p, t) -> -u; sys), [1.0, 2.0, 3.0], (0.0, 1.0))
+    u = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+    for (selected, series, pos) in (([3, 3], :z, 2), ([3, 1, 3], :z, 3), ([3, 1], :x, 2))
+        idxs, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, selected)
+        @test SciMLBase.get_saved_state_idxs(ss) == selected
+        sol = SciMLBase.build_solution(
+            prob, :NoAlgorithm, [0.0, 1.0], [v[idxs] for v in u]; saved_subsystem = ss
+        )
+        @test sol[series] == [v[pos] for v in sol.u]
+    end
+
+    selected = [3, 1, 3]
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, selected)
+    sol = SciMLBase.build_solution(
+        prob, :NoAlgorithm, [0.0, 1.0], [v[selected] for v in u]; saved_subsystem = ss
+    )
+    @test state_values(sol, 2) == [4.0, 2.0, 6.0]
+    selected[1] = 2
+    @test SciMLBase.get_saved_state_idxs(ss) == [3, 1, 3]
+    returned = SciMLBase.get_saved_state_idxs(ss)
+    returned[1] = 2
+    @test SciMLBase.get_saved_state_idxs(ss) == [3, 1, 3]
+    @test sol[:z] == [3.0, 6.0]
+    @test state_values(sol, 2) == [4.0, 2.0, 6.0]
+
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, 3)
+    sol = SciMLBase.build_solution(prob, :NoAlgorithm, [0.0, 1.0], [3.0, 6.0]; saved_subsystem = ss)
+    @test sol[:z] == [3.0, 6.0]
+end
+
+struct SaveArraySymbol <: AbstractArray{Symbol, 1}
+    elements::Vector{Symbol}
+end
+Base.size(a::SaveArraySymbol) = size(a.elements)
+Base.getindex(a::SaveArraySymbol, i::Int) = a.elements[i]
+SymbolicIndexingInterface.symbolic_type(::Type{<:SaveArraySymbol}) = SymbolicIndexingInterface.ArraySymbolic()
+
+struct SaveArraySystem{S, V}
+    cache::S
+    variables::V
+end
+SymbolicIndexingInterface.symbolic_container(sys::SaveArraySystem) = sys.cache
+SymbolicIndexingInterface.variable_symbols(sys::SaveArraySystem) = sys.variables
+
+@testset "Standalone array symbol selecting every state" begin
+    natural = SaveArraySymbol([:x, :y])
+    reversed = SaveArraySymbol([:y, :x])
+    cache = SymbolCache(
+        Dict{Any, Any}(:x => 1, :y => 2, natural => [1, 2], reversed => [2, 1]), [], :t
+    )
+    sys = SaveArraySystem(cache, [:x, :y])
+    prob = ODEProblem(ODEFunction((u, p, t) -> -u; sys), [1.0, 2.0], (0.0, 1.0))
+
+    idxs, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, natural)
+    @test idxs == [1, 2]
+    @test ss === nothing
+
+    idxs, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, reversed)
+    @test idxs == [2, 1]
+    @test SciMLBase.get_saved_state_idxs(ss) == [2, 1]
+    sol = SciMLBase.build_solution(
+        prob, :NoAlgorithm, [0.0, 1.0], [[2.0, 1.0], [5.0, 4.0]]; saved_subsystem = ss
+    )
+    @test sol[:x] == [1.0, 4.0]
+    @test sol[:y] == [2.0, 5.0]
+
+    idxs, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [reversed])
+    @test idxs == [2, 1]
+    @test SciMLBase.get_saved_state_idxs(ss) == [2, 1]
+
+    idxs, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, :y)
+    @test idxs == 2
+    @test SciMLBase.get_saved_state_idxs(ss) == [2]
+end
+
+mutable struct CountingSystem{S}
+    cache::S
+    reads::Int
+end
+SymbolicIndexingInterface.symbolic_container(sys::CountingSystem) = sys.cache
+function SymbolicIndexingInterface.is_variable(sys::CountingSystem, sym)
+    sys.reads += 1
+    return is_variable(sys.cache, sym)
+end
+
+@testset "Reading one saved state does not rebuild the state vector" begin
+    names = [:x, :y, :z, :w]
+    sys = CountingSystem(SymbolCache(names, [], :t), 0)
+    prob = ODEProblem(ODEFunction((u, p, t) -> -u; sys), [1.0, 2.0, 3.0, 4.0], (0.0, 1.0))
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [:w, :z, :y, :x])
+    reads = Int[]
+    for nsamples in (2, 40)
+        u = [[1.0, 2.0, 3.0, 4.0] .+ k for k in 1:nsamples]
+        sol = SciMLBase.build_solution(
+            prob, :NoAlgorithm, collect(range(0.0, 1.0; length = nsamples)), u;
+            saved_subsystem = ss
+        )
+        sys.reads = 0
+        @test sol[:x] == [v[4] for v in u]
+        push!(reads, sys.reads)
+        @test sol[:x, 2] == u[2][4]
+        @test sol[:y, :] == [v[3] for v in u]
+        # The full state is still rebuilt in the original layout.
+        @test state_values(sol, 1) == [4.0, 3.0, 2.0, 1.0] .+ 1
+    end
+    @test reads[1] == reads[2]
 end

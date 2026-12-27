@@ -2368,6 +2368,7 @@ export cache_operator, concretize, has_adjoint, has_concretization, has_exp, has
     has_symbolic_idxs
 @public get_saved_subsystem, SavedSubsystem, get_saved_state_idxs,
     SavedSubsystemWithFallback, get_save_idxs_and_saved_subsystem,
+    saved_state_position, saved_state_cotangent,
     create_parameter_timeseries_collection, get_saveable_values, save_discretes!,
     wrap_sol, pde_index_cotangent, pde_call_cotangent
 

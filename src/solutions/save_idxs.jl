@@ -26,8 +26,9 @@ partial `save_idxs`.
 Concrete time-series solution types that store only a subset of symbolic states
 or time-series parameters should provide a `saved_subsystem` field or overload
 this function to return the corresponding [`SavedSubsystem`](@ref). Return
-`nothing` when the solution saved the full symbolic state, when the problem has
-no symbolic index provider, or when no symbolic subset metadata is required.
+`nothing` when the problem has no symbolic index provider or when no metadata
+is required, such as when all states and time-series parameters are saved in
+the original layout.
 
 Solution indexing code uses this hook to decide whether symbolic queries should
 be forwarded directly to `symbolic_container(sol)` or through
@@ -125,14 +126,14 @@ rejected. Observed variables (quantities computed from the full state via
 raise a dedicated `ArgumentError` pointing at workarounds and
 DifferentialEquations.jl#1036.
 
-The object is stored on solution types when `save_idxs` omits part of the
-symbolic state or time-series parameter set. It lets `sol[x]`, `state_values`,
+The object is stored on solution types when `save_idxs` omits or reorders
+symbolic states or omits time-series parameters. It lets `sol[x]`, `state_values`,
 and time-series parameter queries keep using the original symbols even though
 the solution arrays contain only the saved subset.
 
 The constructor returns `nothing` when no metadata is needed, including
 `saved_idxs === nothing`, unavailable symbolic metadata, or requests that save
-all state variables and all time-series parameters.
+all state variables in their original order and all time-series parameters.
 
 Solver-author contract:
 
@@ -145,8 +146,8 @@ Solver-author contract:
 """
 struct SavedSubsystem{V, T, M, I, P, Q, C}
     """
-    `Dict` mapping indexes of saved variables in the parent system to corresponding
-    indexes in the saved continuous timeseries.
+    Mapping from original state indexes to saved positions, or a vector of
+    original state indexes in saved order when an index is repeated.
     """
     state_map::V
     """
@@ -182,12 +183,21 @@ end
 
 SavedSubsystem(indp, pobj, ::Nothing) = nothing
 
+# A repeated state keeps every occurrence so that `get_saved_state_idxs` matches the
+# saved layout; the last occurrence is the one symbolic queries read.
+const SavedStateMap = Union{Dict{Int, Int}, Vector{Int}}
+
+function saved_state_map(idxs)::SavedStateMap
+    return allunique(idxs) ? Dict{Int, Int}(idx => i for (i, idx) in enumerate(idxs)) :
+        Vector{Int}(idxs)
+end
+
 function SavedSubsystem(indp, pobj, idx::Int)
     _indp = get_root_indp(indp)
     if _indp === EMPTY_SYMBOLCACHE || _indp === nothing
         return nothing
     end
-    state_map = Dict(1 => idx)
+    state_map = Dict(idx => 1)
     return SavedSubsystem(state_map, nothing, nothing, nothing, nothing, nothing, nothing)
 end
 
@@ -197,9 +207,8 @@ function SavedSubsystem(indp, pobj, saved_idxs::Union{AbstractArray, Tuple})
         return nothing
     end
     if eltype(saved_idxs) == Int
-        state_map = Dict{Int, Int}(v => k for (k, v) in enumerate(saved_idxs))
-        return SavedSubsystem(
-            state_map, nothing, nothing, nothing, nothing, nothing, nothing
+        return SavedSubsystem{SavedStateMap, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing}(
+            saved_state_map(saved_idxs), nothing, nothing, nothing, nothing, nothing, nothing
         )
     end
 
@@ -269,18 +278,13 @@ function SavedSubsystem(indp, pobj, saved_idxs::Union{AbstractArray, Tuple})
         end
     end
 
-    save_all_states = length(saved_state_idxs) == length(variable_symbols(indp))
+    states_in_original_order = length(saved_state_idxs) == length(variable_symbols(indp)) &&
+        all(i -> saved_state_idxs[i] == i, eachindex(saved_state_idxs))
     save_all_tsparams = num_ts_params == num_all_ts_params
-    if save_all_states && save_all_tsparams
-        # if we're saving everything
+    if states_in_original_order && save_all_tsparams
         return nothing
     end
-    if save_all_states
-        sort!(saved_state_idxs)
-        state_map = saved_state_idxs
-    else
-        state_map = Dict(saved_state_idxs .=> collect(eachindex(saved_state_idxs)))
-    end
+    state_map = saved_state_map(saved_state_idxs)
 
     if save_all_tsparams
         if isempty(ts_idx_to_type_to_param_idx)
@@ -343,11 +347,65 @@ helper to translate symbolic `save_idxs` into the integer state indexes passed
 to low-level save machinery.
 """
 function get_saved_state_idxs(ss::SavedSubsystem)
+    ss.state_map isa AbstractVector && return copy(ss.state_map)
     idxs = Vector{valtype(ss.state_map)}(undef, length(ss.state_map))
     for (k, v) in ss.state_map
         idxs[v] = k
     end
     return idxs
+end
+
+"""
+    $(TYPEDSIGNATURES)
+
+Return a `Dict` mapping each original state index saved by `ss` to the position
+of that state in the saved data. For a state saved more than once, the position
+of its last occurrence is used.
+"""
+function saved_state_positions(ss::SavedSubsystem)
+    ss.state_map isa AbstractDict && return ss.state_map
+    return Dict{Int, Int}(idx => i for (i, idx) in enumerate(ss.state_map))
+end
+
+"""
+    $(TYPEDSIGNATURES)
+
+Return the position in `sol.u` of the state with original index `i`, or
+`nothing` when the solution did not save that state. For an array `i`, return
+the positions of its entries. A solution without a `SavedSubsystem` stores every
+state in its original position.
+"""
+function saved_state_position(sol, i::Integer)
+    ss = get_saved_subsystem(sol)
+    ss === nothing && return i
+    return get(saved_state_positions(ss), i, nothing)
+end
+saved_state_position(sol, ::Nothing) = nothing
+function saved_state_position(sol, i::AbstractArray)
+    ss = get_saved_subsystem(sol)
+    ss === nothing && return i
+    positions = saved_state_positions(ss)
+    return map(k -> get(positions, k, nothing), i)
+end
+
+"""
+    $(TYPEDSIGNATURES)
+
+Map the cotangent `c` of one reconstructed state (see `state_values`) onto the
+layout of the saved sample `u` of `sol`. A state saved more than once receives
+the cotangent only at its last position, the one symbolic queries read.
+"""
+function saved_state_cotangent(sol, c, u)
+    ss = get_saved_subsystem(sol)
+    ss === nothing && return c
+    c isa AbstractVector || return c
+    positions = saved_state_positions(ss)
+    u isa AbstractArray || return c[only(keys(positions))]
+    raw = zeros(eltype(c), length(u))
+    for (orig, pos) in positions
+        raw[pos] = c[orig]
+    end
+    return raw
 end
 
 """
@@ -394,10 +452,12 @@ function SymbolicIndexingInterface.timeseries_parameter_index(
         sswf::SavedSubsystemWithFallback, sym
     )
     ss = sswf.saved_subsystem
-    ss.timeseries_params_map === nothing && return nothing
     if symbolic_type(sym) == NotSymbolic()
         sym isa ParameterTimeseriesIndex || return nothing
-        sym.timeseries_idx in ss.identity_partitions && return sym
+        if ss.identity_partitions !== nothing && sym.timeseries_idx in ss.identity_partitions
+            return sym
+        end
+        ss.timeseries_params_map === nothing && return nothing
         return get(ss.timeseries_params_map, sym, nothing)
     end
     v = timeseries_parameter_index(sswf.fallback, sym)
@@ -506,8 +566,10 @@ function get_save_idxs_and_saved_subsystem(prob, save_idxs)
         if isempty(_save_idxs)
             # no states to save
             save_idxs = Int[]
-        elseif !(save_idxs isa AbstractArray) ||
-                symbolic_type(save_idxs) != NotSymbolic()
+        elseif (
+                !(save_idxs isa AbstractArray) ||
+                    symbolic_type(save_idxs) != NotSymbolic()
+            ) && length(_save_idxs) == 1
             # only a single state to save, and save it as a scalar timeseries instead of
             # single-element array
             save_idxs = only(_save_idxs)
@@ -515,11 +577,8 @@ function get_save_idxs_and_saved_subsystem(prob, save_idxs)
             save_idxs = _save_idxs
         end
     else
-        # `SavedSubsystem` also returns `nothing` when the selection saves every
-        # state variable (and every time-series parameter), in which case
-        # symbolic `save_idxs` must still be translated to integer state indexes,
-        # preserving the requested order, so raw symbols never leak into integer
-        # indexing. Non-symbolic `save_idxs` (e.g. `Colon`) pass through untouched.
+        # Without metadata, symbolic selections still need translation to integer
+        # state indexes. Non-symbolic selections (e.g. `Colon`) pass through.
         save_idxs = translate_symbolic_save_idxs(prob, save_idxs)
     end
 

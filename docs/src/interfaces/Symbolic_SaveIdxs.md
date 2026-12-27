@@ -13,6 +13,10 @@ breaking symbolic queries.
 ## Required Behavior
 
 - `sol[x]` should use the saved value for a saved symbolic state `x`.
+- A symbolic selection that reorders all states retains that order in the saved
+  data and records the mapping so symbolic indexing still returns the right state.
+  A state selected more than once is saved in every selected position, and
+  symbolic indexing reads its last position.
 - `state_values(sol, i)` should reconstruct a full state-like object by starting
   from the problem's original state layout and replacing the saved entries.
   Unsaved entries in this reconstruction are placeholders. A symbolic query
@@ -52,6 +56,8 @@ fallback implementations for `AbstractTimeseriesSolution` do this when
 SciMLBase.get_saved_subsystem
 SciMLBase.SavedSubsystem
 SciMLBase.get_saved_state_idxs
+SciMLBase.saved_state_position
+SciMLBase.saved_state_cotangent
 SciMLBase.SavedSubsystemWithFallback
 SciMLBase.get_save_idxs_and_saved_subsystem
 SciMLBase.create_parameter_timeseries_collection

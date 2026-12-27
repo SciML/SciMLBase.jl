@@ -5,6 +5,9 @@ using SciMLSensitivity: InterpolatingAdjoint, ReverseDiffVJP
 using StochasticDiffEq: SOSRI
 using ChainRulesCore: ChainRulesCore
 using Zygote: Zygote
+using DifferentiationInterface: DifferentiationInterface
+using ADTypes: AutoMooncake
+using Mooncake: Mooncake
 
 @testset "Nonlinear solution observed quantity gradients" begin
     @variables x w
@@ -149,4 +152,72 @@ end
             @test grad_matrix(sol, zg) ≈ fd_grad(l, sol) atol = 1.0e-6
         end
     end
+end
+
+# A reordered `save_idxs` stores the states in a different column order, so a
+# symbolic read must scatter its cotangent to the column it read from.
+@testset "Reverse-mode symbolic indexing of reordered saved states" begin
+    @variables x(t) y(t) z(t) w(t)
+    @mtkcompile sys = System(
+        [D(x) ~ -x, D(y) ~ -2y, D(z) ~ -3z, w ~ x + 2y + 4z], t
+    )
+    prob = ODEProblem(sys, [x => 1.0, y => 2.0, z => 3.0], (0.0, 1.0))
+    saved = [sys.z, sys.x, sys.y]
+    sol = solve(prob, Tsit5(); saveat = [0.0, 0.5, 1.0], save_idxs = saved)
+    @test sol[sys.x] == map(u -> u[2], sol.u)
+
+    rebuild(sol, u) = SciMLBase.build_solution(
+        sol.prob, sol.alg, sol.t, u; saved_subsystem = sol.saved_subsystem
+    )
+    function raw_fd(f, sol)
+        h = 1.0e-6
+        return map(eachindex(sol.u)) do k
+            map(eachindex(sol.u[k])) do j
+                up = map(copy, sol.u)
+                up[k][j] += h
+                um = map(copy, sol.u)
+                um[k][j] -= h
+                (f(rebuild(sol, up)) - f(rebuild(sol, um))) / 2h
+            end
+        end
+    end
+    sumsq(r) = sum(abs2, reduce(vcat, r))
+
+    losses = (
+        sol -> sumsq(sol[sys.x]),
+        sol -> sumsq(sol[sys.z]),
+        sol -> sumsq(sol[sys.w]),
+        sol -> sumsq(sol[[sys.x, sys.y]]),
+        sol -> sumsq(sol[[sys.z, sys.x]]),
+        sol -> sumsq(sol[[sys.w, sys.y]]),
+    )
+    @testset "loss $n" for (n, loss) in enumerate(losses)
+        expected = raw_fd(loss, sol)
+        zg = Zygote.gradient(loss, sol)[1]
+        @test zg.u ≈ expected atol = 1.0e-5
+        mc = DifferentiationInterface.gradient(loss, AutoMooncake(), sol)
+        @test hasproperty(mc, :fields)
+        @test mc.fields.u ≈ expected atol = 1.0e-5
+    end
+
+    # `rrule`s for a scalar symbol.
+    for (args, loss) in (
+            ((sys.x,), sol -> sumsq(sol[sys.x])),
+            ((sys.z,), sol -> sumsq(sol[sys.z])),
+        )
+        y, pullback = ChainRulesCore.rrule(getindex, sol, args...)
+        du = pullback(2 .* y)[2]
+        @test du ≈ raw_fd(loss, sol) atol = 1.0e-5
+    end
+end
+
+@testset "Reverse-mode time-indexed symbolic read of reordered saved states" begin
+    sys = SymbolicIndexingInterface.SymbolCache([:x, :y, :z], [], :t)
+    prob = ODEProblem(ODEFunction((u, p, t) -> -u; sys), [1.0, 2.0, 3.0], (0.0, 1.0))
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [:z, :y, :x])
+    u = [[3.0, 2.0, 1.0], [6.0, 5.0, 4.0]]
+    sol = SciMLBase.build_solution(prob, :NoAlgorithm, [0.0, 1.0], u; saved_subsystem = ss)
+    @test sol[:x, 2] == 4.0
+    @test Zygote.gradient(sol -> sol[:x, 2]^2, sol)[1].u == [zeros(3), [0.0, 0.0, 8.0]]
+    @test Zygote.gradient(sol -> sol[:z, 1]^2, sol)[1].u == [[6.0, 0.0, 0.0], zeros(3)]
 end

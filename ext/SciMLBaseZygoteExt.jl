@@ -144,10 +144,11 @@ end
                 f.(u, Ref(p), t)
             end
             gs = back(Δ)
-            (u = gs[1], prob = (p = gs[2],)), nothing
+            (u = map((c, u) -> SciMLBase.saved_state_cotangent(VA, c, u), gs[1], VA.u), prob = (p = gs[2],)), nothing
         elseif i === nothing
             throw(error("Zygote AD of purely-symbolic slicing for observed quantities is not yet supported. Work around this by using `A[sym,i]` to access each element sequentially in the function being differentiated."))
         else
+            symbolic_type(sym) != NotSymbolic() && (i = SciMLBase.saved_state_position(VA, i))
             VA = recursivecopy(VA)
             recursivefill!(VA, zero(eltype(VA)))
             v = view(VA, i, ntuple(_ -> :, ndims(VA) - 1)...)
@@ -212,7 +213,10 @@ function odesolution_getindex_cotangent(VA, sym, Δ)
     # An array symbol (e.g. `x` for `@variables x(t)[1:2]`) is scattered as its
     # scalar components.
     sym = sym isa Tuple || symbolic_type(sym) === ArraySymbolic() ? vec(collect(sym)) : sym
-    i = map(x -> symbolic_type(x) != NotSymbolic() ? variable_index(VA, x) : x, sym)
+    i = map(sym) do x
+        symbolic_type(x) != NotSymbolic() ?
+            SciMLBase.saved_state_position(VA, variable_index(VA, x)) : x
+    end
     # Timesteps the loss never reads (e.g. `sol[syms][end]`) arrive as `nothing`.
     if !(Δ isa AbstractMatrix) && any(isnothing, Δ)
         Δ = map(δ -> δ === nothing ? zeros(eltype(VA), length(sym)) : δ, Δ)
