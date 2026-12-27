@@ -1980,7 +1980,10 @@ function fill_vars(
     arrays = anydict(k => [idx_to_val[idx] for idx in idxs] for (k, idxs) in array_idxs)
     foreach(k -> delete!(newvals, k), keys(arrays))
     if any(is_symbolic_value, values(newvals))
-        dependencies = merge(newvals, arrays)
+        dependencies = copy(newvals)
+        for (k, idxs) in array_idxs
+            dependencies[k] = map(Base.Fix1(getindex, idx_to_vsym), idxs)
+        end
         if detect_cycles(prob, dependencies, allsyms)
             throw(CyclicDependencyError(dependencies, allsyms))
         end

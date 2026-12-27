@@ -597,6 +597,7 @@ end
     # expressions, as the value of an element and depending on one
     @test remade([m => [10.0, 20.0, 30.0], m[1] => 2c, c => 4.0]) ==
         [K, [8.0, 20.0, 30.0], 4.0, [1, 2]]
+    @test remade([m[1] => m[2]]) == [K, [2.0, 2.0, 3.0], 1.0, [1, 2]]
     @test remade([m[1] => 4.0, c => m[1] + m[2]]) == [K, [4.0, 2.0, 3.0], 6.0, [1, 2]]
     @test remade([m[1] => 4.0, c => sum(m)]) == [K, [4.0, 2.0, 3.0], 9.0, [1, 2]]
     @test remade([m => 10M, m[1] => 4.0, c => sum(m)]) ==
