@@ -1862,12 +1862,13 @@ is_symbolic_value(val) = symbolic_type(val) !== NotSymbolic()
 # Append the elements of the array symbol `sym` to `scalar_syms`, and return `defs` with the
 # default of `sym` given to the elements that have none.
 function scalarize_symbol!(scalar_syms, defs, sym)
-    append!(scalar_syms, sym)
+    elements = collect(sym)
+    append!(scalar_syms, elements)
     defs === nothing && return defs
     defval = varmap_get(defs, sym)
     defval === nothing && return defs
     defs = Dict{Any, Any}(defs)
-    for (element, value) in zip(sym, defval)
+    for (element, value) in zip(elements, defval)
         get!(defs, element, value)
     end
     return defs
@@ -1929,7 +1930,13 @@ function fill_vars(
     for arrays in (true, false), (k, v, idx) in entries
         idx = get(split_idxs, idx, idx)
         (idx isa AbstractArray) == arrays || continue
-        arrays ? (array_idxs[k] = idx) : push!(element_idxs, idx)
+        if arrays
+            # The indices can have another shape than the array, for example `1:4` for a matrix.
+            array_idxs[k] = v isa AbstractArray && length(v) == length(idx) ?
+                reshape(idx, axes(v)) : idx
+        else
+            push!(element_idxs, idx)
+        end
         # If `k` is an array symbolic, and `[:k => [1.0, 2.0]]` is provided
         if idx isa AbstractArray && symbolic_type(k) == ScalarSymbolic()
             k = [idx_to_vsym[i] for i in idx]
@@ -1937,6 +1944,8 @@ function fill_vars(
             idx = (idx,)
             k = (k,)
             v = (v,)
+        else
+            k = collect(k)
         end
         for (kk, vv, ii) in zip(k, v, idx)
             sym_to_idx[kk] = ii

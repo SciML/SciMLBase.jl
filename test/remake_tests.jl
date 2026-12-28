@@ -425,6 +425,13 @@ Base.size(sym::RemakeArraySymbol) = size(sym.elements)
 Base.getindex(sym::RemakeArraySymbol, inds...) = sym.elements[inds...]
 SymbolicIndexingInterface.symbolic_type(::Type{<:RemakeArraySymbol}) = ArraySymbolic()
 
+# has only the methods that the interface of `ArraySymbolic` requires
+struct RemakeCollectSymbol
+    elements::Vector{Symbol}
+end
+Base.collect(sym::RemakeCollectSymbol) = sym.elements
+SymbolicIndexingInterface.symbolic_type(::Type{RemakeCollectSymbol}) = ArraySymbolic()
+
 struct RemakeArraySystem{S, V, P}
     cache::S
     variables::V
@@ -477,6 +484,21 @@ SymbolicIndexingInterface.parameter_symbols(sys::RemakeArraySystem) = sys.parame
         @test changed.p == [40.0; fill(20.0, n - 1); 8.0]
     end
 
+    @testset "matrix with flat indices" begin
+        a = RemakeArraySymbol([:a11 :a12; :a21 :a22])
+        inds = Dict{Any, Any}(a => 1:4, :a => 1:4, :width => 5)
+        merge!(inds, Dict(zip(a, 1:4)))
+        sys = SymbolCache([:x], inds, :t)
+        prob = ODEProblem(ODEFunction((u, p, t) -> u; sys), [1.0], (0.0, 1.0), zeros(5))
+        whole = :a => [10.0 30.0; 20.0 40.0]
+        element = :a11 => 11.0
+        width = :width => :(size(a, 2))
+        @test remake(prob; p = [whole, width]).p == [10.0, 20.0, 30.0, 40.0, 2.0]
+        for p in ([whole, element, width], [element, whole, width], [width, element, whole])
+            @test remake(prob; p).p == [11.0, 20.0, 30.0, 40.0, 2.0]
+        end
+    end
+
     @testset "exact values in a tuple buffer" begin
         a = RemakeArraySymbol([:a1, :a2])
         cache = SymbolCache([:x], Dict{Any, Any}(a => [1, 2], :a1 => 1, :a2 => 2), :t)
@@ -490,18 +512,19 @@ SymbolicIndexingInterface.parameter_symbols(sys::RemakeArraySystem) = sys.parame
         end
     end
 
-    @testset "separate whole-array and element slots" begin
-        a = RemakeArraySymbol([:a1, :a2])
+    @testset "separate whole-array and element slots, $S" for S in
+        (RemakeArraySymbol, RemakeCollectSymbol)
+        a = S([:a1, :a2])
         cache = SymbolCache([:x], Dict{Any, Int}(a => 1, :a1 => 2, :a2 => 3), :t)
         sys = RemakeArraySystem(cache, [:x], [a])
         prob = ODEProblem(ODEFunction((u, p, t) -> u; sys), [1.0], (0.0, 1.0), Any[[10, 20], 10, 20])
         whole = a => [30, 40]
-        element = a[1] => 8
+        element = :a1 => 8
         for (p, second) in (([element], 20), ([whole, element], 40), ([element, whole], 40))
             changed = remake(prob; p)
             @test getp(prob, a)(changed) == [8, second]
-            @test getp(prob, a[1])(changed) == 8
-            @test getp(prob, a[2])(changed) == second
+            @test getp(prob, :a1)(changed) == 8
+            @test getp(prob, :a2)(changed) == second
         end
         @test prob.p == Any[[10, 20], 10, 20]
     end
