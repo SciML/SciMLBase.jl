@@ -29,7 +29,6 @@ SciMLBase._similar_namedtuple_merge_ignore_nothing
 SciMLBase._has_type_erased_params
 SciMLBase._reconstruct_as_type
 SciMLBase.handle_varmap
-SciMLBase.set_array_elements
 SciMLBase.warn_paramtype
 ```
 

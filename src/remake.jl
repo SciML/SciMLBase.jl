@@ -1867,20 +1867,14 @@ function default_value(defs, sym, use_defaults)
     return is_symbolic_value(defval) || use_defaults ? defval : nothing
 end
 
-"""
-    set_array_elements(
-        prob, varmap, idx_to_vsym; defs, use_defaults, index_function, value_function
-    )
-
-An index provider can give an array symbol one index of its own type. Such an array is a single
-entry of `idx_to_vsym`, which has no indices for the elements. Replace the entries of `varmap`
-that set elements of such an array by one entry with the value of the whole array. The other
-elements take the value that `varmap` gives to the array, or else the one that `fill_vars` uses
-for an array without an entry. The value of an element must not be an expression,
-and the key of an element must be an expression of the array symbol, such as `a[1]`.
-
-Return `varmap` itself if it has no such entries.
-"""
+# An index provider can give an array symbol one index of its own type. Such an array is a single
+# entry of `idx_to_vsym`, which has no indices for the elements. Replace the entries of `varmap`
+# that set elements of such an array by one entry with the value of the whole array. The other
+# elements take the value that `varmap` gives to the array, or else the one that `fill_vars` uses
+# for an array without an entry. The value of an element must not be an expression,
+# and the key of an element must be an expression of the array symbol, such as `a[1]`.
+#
+# Return `varmap` itself if it has no such entries.
 function set_array_elements(
         prob, varmap, idx_to_vsym; defs, use_defaults, index_function, value_function
     )
