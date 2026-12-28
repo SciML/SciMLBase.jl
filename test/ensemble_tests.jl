@@ -201,7 +201,75 @@ end
     allocated(sim) = @allocated EA.componentwise_vectors_timestep(sim, 1)
     allocated(sim)
     @test allocated(sim) < 2 * sizeof(Float64) * N
+
+    prob = ODEProblem((u, p, t) -> u, 1.0, (0.0, 1.0))
+    sim = EnsembleSolution(
+        [
+            SciMLBase.build_solution(
+                prob, :NoAlgorithm, [0.0, 1.0], [i, i + 1];
+                retcode = SciMLBase.ReturnCode.Success
+            ) for i in 1.0:N
+        ], 0.0, true
+    )
+    allocated_timepoint(sim) = @allocated EA.componentwise_vectors_timepoint(sim, 0.5)
+    allocated_timepoint(sim)
+    @test allocated_timepoint(sim) < 2 * sizeof(Float64) * N
+
+    vals = collect(1.0:N)
+    quantiles = [0.05, 0.95]
+    allocated_summary(vals, quantiles) =
+        @allocated EA._summary_statistics(vals, 1.0, quantiles)
+    allocated_summary(vals, quantiles)
+    @test allocated_summary(vals, quantiles) < 5 * sizeof(Float64) * N
 end
+
+# an axis whose values are its own indices
+struct ShiftedAxis <: AbstractUnitRange{Int}
+    first::Int
+    length::Int
+end
+Base.first(ax::ShiftedAxis) = ax.first
+Base.last(ax::ShiftedAxis) = ax.first + ax.length - 1
+Base.length(ax::ShiftedAxis) = ax.length
+Base.axes(ax::ShiftedAxis) = (ax,)
+Base.getindex(ax::ShiftedAxis, i::Int) = (checkbounds(ax, i); i)
+
+struct ShiftedVector{T} <: AbstractVector{T}
+    data::Vector{T}
+    first::Int
+end
+Base.size(v::ShiftedVector) = size(v.data)
+Base.axes(v::ShiftedVector) = (ShiftedAxis(v.first, length(v.data)),)
+Base.getindex(v::ShiftedVector, i::Int) = v.data[i - v.first + 1]
+Base.setindex!(v::ShiftedVector, x, i::Int) = v.data[i - v.first + 1] = x
+# lets comprehensions over a `ShiftedVector` keep its axes, as with OffsetArrays
+function Base.similar(::Type{<:Array{T}}, axes::Tuple{ShiftedAxis}) where {T}
+    ax = only(axes)
+    return ShiftedVector(Vector{T}(undef, length(ax)), first(ax))
+end
+
+@testset "offset-indexed trajectory storage, first index $start" for start in (-3, 0)
+    prob = ODEProblem((u, p, t) -> u, 1.0, (0.0, 1.0))
+    sols = [
+        SciMLBase.build_solution(
+            prob, :NoAlgorithm, [0.0, 1.0], u; retcode = SciMLBase.ReturnCode.Success
+        ) for u in ([1.0, 2.0], [3.0, 5.0])
+    ]
+    sim = EnsembleSolution(ShiftedVector(sols, start), (2,), 0.0, true, nothing)
+    @test EA.componentwise_vectors_timestep(sim, 2)::Vector{Float64} == [2.0, 5.0]
+    @test EA.componentwise_vectors_timepoint(sim, 0.5)::Vector{Float64} == [1.5, 4.0]
+    @test EA.timepoint_quantile(sim, 0.5, 0.5) == 2.75
+
+    # `EnsembleSummary` reads `sim.u[1]`, so index 1 has to exist
+    if start == 0
+        summ = EnsembleSummary(sim, [0.0, 1.0])
+        @test summ.u.u == summ.med.u == [2.0, 3.5]
+        @test summ.qlow.u ≈ [1.1, 2.15]
+        @test summ.qhigh.u ≈ [2.9, 4.85]
+        @test summ.num_monte == 2
+    end
+end
+
 
 @testset "calculate_ensemble_errors with empty u_analytic or u" begin
     prob = ODEProblem((u, p, t) -> u, 1.0, (0.0, 1.0))
