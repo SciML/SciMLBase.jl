@@ -66,3 +66,11 @@ end
     @test cache.p === 2.0
     @test cache.u0 == [1.0, 2.0]
 end
+
+@testset "integer array states concretize inferably" begin
+    dae = DAEProblem((du, u, p, t) -> du - u, [1, 2], [1, 2], (0.0, 1.0))
+    u0(prob) = SciMLBase.get_concrete_u0(prob, true, 0.0, NamedTuple())
+    du0(prob) = SciMLBase.get_concrete_du0(prob, true, 0.0, NamedTuple())
+    @test @inferred(u0(dae)) == [1.0, 2.0]
+    @test @inferred(du0(dae)) == [1.0, 2.0]
+end
