@@ -184,6 +184,25 @@ end
     end
 end
 
+@testset "componentwise vectors over many trajectories" begin
+    sim = EnsembleSolution(
+        [(; t = [0.0], u = [u]) for u in (1.0f0, 2.0, 3)], 0.0, true
+    )
+    @test EA.componentwise_vectors_timestep(sim, 1)::Vector{Float64} == [1.0, 2.0, 3.0]
+
+    sim = EnsembleSolution(
+        [(; t = [0.0], u = [u]) for u in (Float32[1, 2], [3.0, 4.0])], 0.0, true
+    )
+    @test EA.componentwise_vectors_timestep(sim, 1)::Vector{Vector{Float64}} ==
+        [[1.0, 3.0], [2.0, 4.0]]
+
+    N = 1000
+    sim = EnsembleSolution([(; t = [0.0], u = [Float64(i)]) for i in 1:N], 0.0, true)
+    allocated(sim) = @allocated EA.componentwise_vectors_timestep(sim, 1)
+    allocated(sim)
+    @test allocated(sim) < 2 * sizeof(Float64) * N
+end
+
 @testset "calculate_ensemble_errors with empty u_analytic or u" begin
     prob = ODEProblem((u, p, t) -> u, 1.0, (0.0, 1.0))
     ts = [0.0, 0.5, 1.0]

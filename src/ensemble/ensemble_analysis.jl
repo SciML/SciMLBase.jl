@@ -16,6 +16,12 @@ using RecursiveArrayTools: RecursiveArrayTools, DiffEqArray, VectorOfArray,
 using StaticArraysCore: SArray
 using DocStringExtensions: DocStringExtensions, SIGNATURES
 
+# `[itr...]` without splatting one argument per trajectory
+function _promoted_collect(itr)
+    v = vec(collect(itr))
+    return isconcretetype(eltype(v)) ? v : [v...]
+end
+
 # Getters
 """
 $(SIGNATURES)
@@ -55,7 +61,7 @@ values of one state component across all trajectories, preserving the component
 layout needed by the summary-statistic helpers.
 """
 function componentwise_vectors_timestep(sim, i)
-    arr = [get_timestep(sim, i)...]
+    arr = _promoted_collect(get_timestep(sim, i))
     if arr[1] isa AbstractArray
         return vecarr_to_vectors(VectorOfArray(arr))
     else
@@ -74,7 +80,7 @@ values of one state component across all trajectories, using the same component
 layout as [`componentwise_vectors_timestep`](@ref).
 """
 function componentwise_vectors_timepoint(sim, t)
-    arr = [get_timepoint(sim, t)...]
+    arr = _promoted_collect(get_timepoint(sim, t))
     if arr[1] isa AbstractArray
         return vecarr_to_vectors(VectorOfArray(arr))
     else
@@ -391,7 +397,7 @@ end
 # `vals` holds one value per trajectory; `state` gives the shape of array-valued states
 function _summary_statistics(vals, state, quantiles)
     m, v = componentwise_meanvar(vals)
-    arr = [vals...]
+    arr = isconcretetype(eltype(vals)) ? vals : [vals...]
     if arr[1] isa AbstractArray
         components = vecarr_to_vectors(VectorOfArray(arr))
         med = reshape([median(x) for x in components], size(state)...)
