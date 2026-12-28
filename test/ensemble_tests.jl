@@ -131,6 +131,59 @@ RecipesBase.is_key_supported(::Symbol) = true
     @test ribbon_s ≈ sem_ribbon(summ_v)
 end
 
+@testset "EnsembleSummary matches the individual timeseries statistics" begin
+    function test_summary(summ, meanvar, med, qlow, qhigh)
+        for (actual, expected) in zip(
+                (summ.u, summ.v, summ.med, summ.qlow, summ.qhigh),
+                (meanvar..., med, qlow, qhigh)
+            )
+            @test typeof(actual) == typeof(expected)
+            @test actual.u == expected.u
+            @test actual.t == expected.t
+        end
+    end
+
+    ts = [0.0, 0.5, 1.0]
+    scalars = [[1.0, 2.0, 4.0], [2.0, 3.0, 5.0], [4.0, 7.0, 11.0], [0.5, 1.5, 3.5]]
+    states = (
+        identity,
+        x -> Float32(x),
+        x -> [x, -2x, x^2],
+        x -> [x 2x 3x; -x x^2 1.0],
+    )
+    quantiles = [0.2, 0.7]
+    for state in states
+        us = [state.(u) for u in scalars]
+        prob = ODEProblem((u, p, t) -> u, us[1][1], (0.0, 1.0))
+        sim = EnsembleSolution(
+            [
+                SciMLBase.build_solution(
+                    prob, :NoAlgorithm, ts, u; retcode = SciMLBase.ReturnCode.Success
+                ) for u in us
+            ], 0.0, true
+        )
+        for times in (ts, [0.1, 0.25, 0.9], 0.0:0.25:1.0)
+            test_summary(
+                EnsembleSummary(sim, times; quantiles),
+                EA.timeseries_point_meanvar(sim, times),
+                EA.timeseries_point_median(sim, times),
+                EA.timeseries_point_quantile(sim, quantiles[1], times),
+                EA.timeseries_point_quantile(sim, quantiles[2], times)
+            )
+        end
+
+        # trajectories that are not solutions are compared by saved step
+        steps = EnsembleSolution([(; t = ts, u) for u in us], 0.0, true)
+        test_summary(
+            EnsembleSummary(steps, ts; quantiles),
+            EA.timeseries_steps_meanvar(steps),
+            EA.timeseries_steps_median(steps),
+            EA.timeseries_steps_quantile(steps, quantiles[1]),
+            EA.timeseries_steps_quantile(steps, quantiles[2])
+        )
+    end
+end
+
 @testset "calculate_ensemble_errors with empty u_analytic or u" begin
     prob = ODEProblem((u, p, t) -> u, 1.0, (0.0, 1.0))
     ts = [0.0, 0.5, 1.0]
