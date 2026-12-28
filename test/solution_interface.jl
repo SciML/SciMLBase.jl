@@ -284,10 +284,14 @@ end
         (:event, [:y], [0.0, 0.0, 0.0, 0.0]),
         (:event, [:y, :p], [0.0, 0.0, 0.0, 0.0]),
         (:event, [:y, :p, :p2], [7.0, 8.0, 0.0, 0.0]),
+        (:event, [:y, :p, :p2, :q], [7.0, 8.0, 0.0, 0.0]),
+        (:event, [:y, :p, :q, :r], [0.0, 0.0, 0.0, 0.0]),
         (:event, [:y, :q, :r], [0.0, 0.0, 0.0, 0.0]),
         (:other, [:y], [0.0, 0.0, 0.0, 0.0]),
         (:other, [:y, :q], [0.0, 0.0, 0.0, 0.0]),
         (:other, [:y, :q, :r], [0.0, 0.0, 11.0, 12.0]),
+        (:other, [:y, :p, :q, :r], [0.0, 0.0, 11.0, 12.0]),
+        (:other, [:y, :p, :p2, :q], [0.0, 0.0, 0.0, 0.0]),
     )
     sol = paired_clock_solution(zeros(4), saved, active) do ps, id, value
         id in (:event, 1) ? (ps[1:2] = value) : (ps[3:4] = value)
@@ -336,10 +340,42 @@ named_clock_params(p) = (event = ReadOnlyClockParams(p[1:2]), other = ReadOnlyCl
     end
 
     @testset "A buffer spanning saved and unsaved clocks" begin
-        sol = paired_clock_solution(initial, [:y, :p, :p2]) do ps, id, value
-            return (value..., 11.0, 12.0)
+        for saved in ([:y, :p, :p2], [:y, :p, :p2, :q])
+            sol = paired_clock_solution(initial, saved) do ps, id, value
+                return (value..., 11.0, 12.0)
+            end
+            @test SymbolicIndexingInterface.parameter_values_at_time(sol, sol, 1.0) == (7.0, 8.0, 3.0, 4.0)
         end
-        @test SymbolicIndexingInterface.parameter_values_at_time(sol, sol, 1.0) == (7.0, 8.0, 3.0, 4.0)
+    end
+
+    @testset "Unrelated large parameter is not copied per sample" begin
+        PTI = SymbolicIndexingInterface.ParameterTimeseriesIndex
+        clocks = Dict(:p => PTI(1, 1), :p2 => PTI(1, 2), :q => PTI(2, 1), :r => PTI(2, 2))
+        cache = SymbolCache([:x, :y], [:p, :p2, :q, :r, :extra], :t; timeseries_parameters = clocks)
+        update = (params, id, value) -> begin
+            if id in (:event, 1)
+                for (i, x) in enumerate(value)
+                    params[i] .= (x, x + 0.5)
+                end
+            end
+            return params
+        end
+        f = ODEFunction((u, p, t) -> u; sys = PairedClocks(cache, :event, update))
+        times = fill(1.0, 16)
+        allocs = Int[]
+        for n in (2, 1_000_000)
+            ps = [[1.0, 1.5], [2.0, 2.5], [3.0, 3.5], [4.0, 4.5], zeros(n)]
+            aliases = copy(ps)
+            prob = ODEProblem(f, [3.0, 4.0], (1.0, 2.0), ps)
+            _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [:y, :p, :p2])
+            sol = SciMLBase.build_solution(prob, nothing, [1.0, 2.0], [[4.0], [5.0]]; saved_subsystem = ss)
+            cache_ps = SymbolicIndexingInterface.parameter_values(sol.discretes)
+            res = sol(times; idxs = :p)
+            @test res.u == fill([7.0, 7.5], 16)
+            @test all(i -> sol.prob.p[i] === cache_ps[i] === aliases[i], eachindex(ps))
+            push!(allocs, @allocated sol(times; idxs = :p))
+        end
+        @test allocs[2] - allocs[1] < 1_000_000
     end
 
     @testset "Shallow parameter cache" for (saved, fail) in (
@@ -402,6 +438,109 @@ end
         @test sol(1.0; idxs = :p) == 7.0
         @test sol([1.0]; idxs = :p).u == [7.0]
         @test sol(1.0; idxs = :q) == 0.0
+    end
+end
+
+@testset "Generic Pair positional callback receives integer clock keys" begin
+    for (saved, expected_p, expected_q) in (
+            ([:y, :p, :p2], 7.0, 3.0),
+            ([:y, :q, :r], 1.0, 3.0),
+        )
+        seen = Any[]
+        sol = paired_clock_solution([1.0, 2.0, 3.0, 4.0], saved, :event) do ps, id, value
+            i = 2 * id - 1
+            push!(seen, id)
+            ps[i:(i + 1)] = value
+            return ps
+        end
+        @test sol(1.0; idxs = :p) == expected_p
+        @test sol([1.0]; idxs = :p).u == [expected_p]
+        @test sol(1.0; idxs = :q) == expected_q
+        @test sol([1.0]; idxs = :q).u == [expected_q]
+        @test !isempty(seen) && all(x -> x isa Integer, seen)
+    end
+end
+
+struct PositionalNestedClocks{S}
+    cache::S
+end
+SymbolicIndexingInterface.symbolic_container(sys::PositionalNestedClocks) = sys.cache
+function SciMLBase.create_parameter_timeseries_collection(::PositionalNestedClocks, ps, tspan)
+    event = DiffEqArray([[7.0, 8.0]], [first(tspan)])
+    return ParameterTimeseriesCollection((; event), copy(ps))
+end
+function SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
+        ::PositionalNestedClocks, ps, update::Pair{Int}
+    )
+    if first(update) == 1
+        for (i, x) in enumerate(last(update))
+            ps[i] .= (x, x + 0.5)
+        end
+    end
+    return ps
+end
+
+@testset "Positional provider skips copying unsaved large clock slots" begin
+    PTI = SymbolicIndexingInterface.ParameterTimeseriesIndex
+    clocks = Dict(:p => PTI(1, 1), :p2 => PTI(1, 2), :q => PTI(2, 1))
+    cache = SymbolCache([:x, :y], [:p, :p2, :q], :t; timeseries_parameters = clocks)
+    f = ODEFunction((u, p, t) -> u; sys = PositionalNestedClocks(cache))
+    times = fill(1.0, 16)
+    allocs = Int[]
+    for n in (2, 1_000_000)
+        ps = [[1.0, 1.5], [2.0, 2.5], zeros(n)]
+        prob = ODEProblem(f, [3.0, 4.0], (1.0, 2.0), ps)
+        _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [:y, :p, :p2])
+        sol = SciMLBase.build_solution(prob, nothing, [1.0, 2.0], [[4.0], [5.0]]; saved_subsystem = ss)
+        res = sol(times; idxs = :p)
+        @test res.u == fill([7.0, 7.5], 16)
+        push!(allocs, @allocated sol(times; idxs = :p))
+    end
+    @test allocs[2] - allocs[1] < 1_000_000
+end
+
+struct SwapClockProvider{T, F}
+    cache::T
+    wrap::F
+end
+SymbolicIndexingInterface.symbolic_container(sys::SwapClockProvider) = sys.cache
+function SciMLBase.create_parameter_timeseries_collection(sys::SwapClockProvider, ps, tspan)
+    event = DiffEqArray([[7.0]], [first(tspan)])
+    other = DiffEqArray([[11.0]], [first(tspan)])
+    return ParameterTimeseriesCollection(sys.wrap((event = event, other = other)), copy(ps))
+end
+function SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
+        ::SwapClockProvider, ps, args::Pair...
+    )
+    for (id, value) in args
+        if id in (:event, 1)
+            ps[1] = only(value)
+        else
+            ps[2] = only(value)
+        end
+    end
+    return ps
+end
+
+@testset "Reversed NamedTuple order preserves numbered clock values" begin
+    PTI = SymbolicIndexingInterface.ParameterTimeseriesIndex
+    clocks = Dict(:p => PTI(1, 1), :q => PTI(2, 1))
+    for wrap in (b -> (event = b.event, other = b.other), b -> (other = b.other, event = b.event))
+        sys = SwapClockProvider(
+            SymbolCache([:x, :y], [:p, :q], :t; timeseries_parameters = clocks), wrap
+        )
+        f = ODEFunction((u, p, t) -> u; sys)
+        prob = ODEProblem(f, [3.0, 4.0], (0.0, 1.0), zeros(2))
+        for saved in (nothing, [2])
+            _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, saved)
+            states = saved === nothing ? [[3.0, 4.0], [3.0, 5.0]] : [[4.0], [5.0]]
+            sol = SciMLBase.build_solution(prob, nothing, [0.0, 1.0], states; saved_subsystem = ss)
+            @test sol(0.0; idxs = :p) == 7.0
+            @test sol(0.0; idxs = :q) == 11.0
+            @test sol([0.0]; idxs = :p).u == [7.0]
+            @test sol([0.0]; idxs = :q).u == [11.0]
+            @test SymbolicIndexingInterface.parameter_values_at_time(sol, sol, 0.0) == [7.0, 11.0]
+        end
     end
 end
 
