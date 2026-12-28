@@ -1859,19 +1859,70 @@ end
 
 is_symbolic_value(val) = symbolic_type(val) !== NotSymbolic()
 
-# Append the elements of the array symbol `sym` to `scalar_syms`, and return `defs` with the
-# default of `sym` given to the elements that have none.
-function scalarize_symbol!(scalar_syms, defs, sym)
-    elements = collect(sym)
-    append!(scalar_syms, elements)
-    defs === nothing && return defs
+# The default that replaces the current value of `sym`, or `nothing`.
+function default_value(defs, sym, use_defaults)
+    defs === nothing && return nothing
     defval = varmap_get(defs, sym)
-    defval === nothing && return defs
-    defs = Dict{Any, Any}(defs)
-    for (element, value) in zip(elements, defval)
-        get!(defs, element, value)
+    defval === nothing && return nothing
+    return is_symbolic_value(defval) || use_defaults ? defval : nothing
+end
+
+"""
+    set_array_elements(
+        prob, varmap, idx_to_vsym; defs, use_defaults, index_function, value_function
+    )
+
+An index provider can give an array symbol one index of its own type. Such an array is a single
+entry of `idx_to_vsym`, which has no indices for the elements. Replace the entries of `varmap`
+that set elements of such an array by one entry with the value of the whole array. The other
+elements take the value that `varmap` gives to the array, or else the one that `fill_vars` uses
+for an array without an entry. The value of an element must not be an expression.
+
+Return `varmap` itself if it has no such entries.
+"""
+function set_array_elements(
+        prob, varmap, idx_to_vsym; defs, use_defaults, index_function, value_function
+    )
+    # the keys and values of the elements, by index
+    elements = anydict()
+    for (k, v) in varmap
+        v === nothing && continue
+        idx = index_function(prob, k)
+        (idx === nothing || idx isa AbstractArray || haskey(idx_to_vsym, idx)) && continue
+        # Expressions inside an array are not evaluated later. This gives the value of a
+        # symbolic constant, for example if `[a[1] => 4.0, b => 2c]` has promoted the 4.0.
+        is_symbolic_value(v) && (v = symbolic_evaluate(v, anydict()))
+        is_symbolic_value(v) &&
+            throw(ArgumentError("cannot set the array element `$k` to the expression `$v`; give a value"))
+        elements[idx] = (k, v)
     end
-    return defs
+    isempty(elements) && return varmap
+
+    varmap = copy(varmap)
+    for (array_idx, sym) in idx_to_vsym
+        symbolic_type(sym) == ArraySymbolic() || continue
+        idxs = map(element -> index_function(prob, element), collect(sym))
+        any(idx -> haskey(elements, idx), idxs) || continue
+        array = default_value(defs, sym, use_defaults)
+        array === nothing && (array = value_function(prob, array_idx))
+        for (k, v) in collect(varmap)
+            v !== nothing && isequal(index_function(prob, k), array_idx) || continue
+            array = v
+            delete!(varmap, k)
+        end
+        if !(array isa AbstractArray && size(array) == size(idxs))
+            throw(ArgumentError("cannot set elements of `$sym` together with `$sym => $array`; give an array of size $(size(idxs))"))
+        end
+        values = map(idxs, array) do idx, value
+            haskey(elements, idx) || return value
+            k, element = elements[idx]
+            delete!(varmap, k)
+            return element
+        end
+        # keep one element type, for example if an integer replaces a `Float64`
+        varmap[sym] = convert(AbstractArray{mapreduce(typeof, promote_type, values)}, values)
+    end
+    return varmap
 end
 
 function fill_vars(
@@ -1882,61 +1933,29 @@ function fill_vars(
     for sym in allsyms
         if symbolic_type(sym) == ArraySymbolic() &&
                 index_function(prob, sym) isa AbstractArray
-            defs = scalarize_symbol!(scalar_syms, defs, sym)
+            append!(scalar_syms, sym)
+            if defs !== nothing && (defval = varmap_get(defs, sym)) !== nothing
+                defs = Dict{Any, Any}(defs)
+                for (element, value) in zip(sym, defval)
+                    get!(defs, element, value)
+                end
+            end
         else
             push!(scalar_syms, sym)
         end
     end
     allsyms = scalar_syms
     idx_to_vsym = anydict(index_function(prob, sym) => sym for sym in allsyms)
-    entries = Tuple{Any, Any, Any}[]
-    unknown_idxs = Set{Any}()
+    varmap = set_array_elements(
+        prob, varmap, idx_to_vsym; defs, use_defaults, index_function, value_function
+    )
+    sym_to_idx = anydict()
+    idx_to_sym = anydict()
+    idx_to_val = anydict()
     for (k, v) in varmap
         v === nothing && continue
         idx = index_function(prob, k)
         idx === nothing && continue
-        push!(entries, (k, v, idx))
-        idx isa AbstractArray || haskey(idx_to_vsym, idx) || push!(unknown_idxs, idx)
-    end
-    # An array symbol can have one index of the provider's own type instead of an array of
-    # indices. If `varmap` sets an element of such an array, split it into its elements.
-    split_idxs = anydict()
-    split_arrays = Set{Any}()
-    # the indices of the elements of the array symbols that have their own entry below
-    array_idxs = anydict()
-    if !isempty(unknown_idxs)
-        scalar_syms = Any[]
-        for sym in allsyms
-            if symbolic_type(sym) == ArraySymbolic()
-                idxs = [index_function(prob, element) for element in collect(sym)]
-                if any(in(unknown_idxs), idxs)
-                    split_idxs[index_function(prob, sym)] = array_idxs[sym] = idxs
-                    push!(split_arrays, sym)
-                    defs = scalarize_symbol!(scalar_syms, defs, sym)
-                    continue
-                end
-            end
-            push!(scalar_syms, sym)
-        end
-        allsyms = scalar_syms
-        idx_to_vsym = anydict(index_function(prob, sym) => sym for sym in allsyms)
-    end
-    sym_to_idx = anydict()
-    idx_to_sym = anydict()
-    idx_to_val = anydict()
-    element_idxs = Set{Any}()
-    # Arrays go first, so that the value of an element replaces that of its array. The order
-    # of the pairs is not available, since `varmap` is a `Dict`.
-    for arrays in (true, false), (k, v, idx) in entries
-        idx = get(split_idxs, idx, idx)
-        (idx isa AbstractArray) == arrays || continue
-        if arrays
-            # The indices can have another shape than the array, for example `1:4` for a matrix.
-            array_idxs[k] = v isa AbstractArray && length(v) == length(idx) ?
-                reshape(idx, axes(v)) : idx
-        else
-            push!(element_idxs, idx)
-        end
         # If `k` is an array symbolic, and `[:k => [1.0, 2.0]]` is provided
         if idx isa AbstractArray && symbolic_type(k) == ScalarSymbolic()
             k = [idx_to_vsym[i] for i in idx]
@@ -1944,8 +1963,6 @@ function fill_vars(
             idx = (idx,)
             k = (k,)
             v = (v,)
-        else
-            k = collect(k)
         end
         for (kk, vv, ii) in zip(k, v, idx)
             sym_to_idx[kk] = ii
@@ -1961,85 +1978,25 @@ function fill_vars(
     end
     # symbols may share an index, in which case the first one fills it
     aliased = length(idx_to_vsym) < length(allsyms)
-    keep_val = aliased || !isempty(split_idxs)
     for sym in allsyms
         haskey(sym_to_idx, sym) && continue
         idx = index_function(prob, sym)
         haskey(idx_to_val, idx) && continue
-        val = if defs !== nothing &&
-                (defval = varmap_get(defs, sym)) !== nothing &&
-                (symbolic_type(defval) != NotSymbolic() || use_defaults)
+        aliased && (idx_to_val[idx] = nothing)
+        newvals[sym] = if (defval = default_value(defs, sym, use_defaults)) !== nothing
             defval
         elseif idx === nothing
             getsym(prob, sym)(prob)
         else
             value_function(prob, idx)
         end
-        newvals[sym] = val
-        keep_val && (idx_to_val[idx] = val)
     end
     for (k, v) in varmap
         haskey(sym_to_idx, k) && continue
         v === nothing && continue
         newvals[k] = v
     end
-    # Expressions that reference the whole array see the element overrides.
-    filter!(((_, idxs),) -> any(in(element_idxs), idxs), array_idxs)
-    isempty(array_idxs) && return newvals, nothing
-    arrays = anydict(k => [idx_to_val[idx] for idx in idxs] for (k, idxs) in array_idxs)
-    foreach(k -> delete!(newvals, k), keys(arrays))
-    if any(is_symbolic_value, values(newvals))
-        dependencies = copy(newvals)
-        for (k, idxs) in array_idxs
-            dependencies[k] = map(Base.Fix1(getindex, idx_to_vsym), idxs)
-        end
-        if detect_cycles(prob, dependencies, allsyms)
-            throw(CyclicDependencyError(dependencies, allsyms))
-        end
-    end
-    # An array can depend on another one, so repeat until no further array is known.
-    resolved = true
-    while resolved
-        resolved = false
-        for (k, vals) in arrays
-            haskey(newvals, k) && continue
-            vals = [is_symbolic_value(v) ? symbolic_evaluate(v, newvals) : v for v in vals]
-            arrays[k] = vals
-            any(is_symbolic_value, vals) && continue
-            newvals[k] = vals
-            resolved = true
-        end
-    end
-    # Expressions of the remaining arrays use the symbolic values of the elements.
-    unresolved = filter(((k, _),) -> !haskey(newvals, k), arrays)
-    if !isempty(unresolved)
-        for (sym, val) in newvals
-            is_symbolic_value(val) && (newvals[sym] = symbolic_evaluate(val, unresolved))
-        end
-    end
-    for (k, idxs) in array_idxs
-        array_idxs[k] = k in split_arrays ? map(Base.Fix1(getindex, idx_to_vsym), idxs) : nothing
-    end
-    return newvals, array_idxs
-end
-
-function remake_symbolic_buffer(prob, buffer, (varmap, arrays))
-    arrays === nothing && return remake_buffer(prob, buffer, keys(varmap), values(varmap))
-
-    # A whole-array slot may need to exist before the provider can write its elements.
-    idxs = Any[]
-    vals = Any[]
-    for (k, elements) in arrays
-        elements === nothing && continue
-        push!(idxs, k)
-        push!(vals, map(Base.Fix1(getindex, varmap), elements))
-    end
-    for (k, v) in varmap
-        haskey(arrays, k) && continue
-        push!(idxs, k)
-        push!(vals, v)
-    end
-    return remake_buffer(prob, buffer, idxs, vals)
+    return newvals
 end
 
 struct CyclicDependencyError <: Exception
@@ -2055,10 +2012,9 @@ function Base.showerror(io::IO, err::CyclicDependencyError)
     return println(io, "While trying to solve for variables: ", err.vars)
 end
 
-function _updated_u0_p_symmap(prob, u0_map, ::Val{true}, p, ::Val{false}, t0)
-    u0 = first(u0_map)
+function _updated_u0_p_symmap(prob, u0, ::Val{true}, p, ::Val{false}, t0)
     isdep = any(symbolic_type(v) !== NotSymbolic() for (_, v) in u0)
-    isdep || return remake_symbolic_buffer(prob, state_values(prob), u0_map), p
+    isdep || return remake_buffer(prob, state_values(prob), keys(u0), values(u0)), p
 
     if detect_cycles(prob, u0, variable_symbols(prob))
         throw(CyclicDependencyError(u0, variable_symbols(prob)))
@@ -2068,7 +2024,7 @@ function _updated_u0_p_symmap(prob, u0_map, ::Val{true}, p, ::Val{false}, t0)
     end
 
     isdep = any(symbolic_type(v) !== NotSymbolic() for (_, v) in u0)
-    isdep || return remake_symbolic_buffer(prob, state_values(prob), u0_map), p
+    isdep || return remake_buffer(prob, state_values(prob), keys(u0), values(u0)), p
 
     # FIXME: need to provide `u` since the observed function expects it.
     # This is sort of an implicit dependency on MTK. The values of `u` won't actually be
@@ -2080,13 +2036,12 @@ function _updated_u0_p_symmap(prob, u0_map, ::Val{true}, p, ::Val{false}, t0)
     for (k, v) in u0
         u0[k] = symbolic_type(v) === NotSymbolic() ? v : getsym(prob, v)(temp_state)
     end
-    return remake_symbolic_buffer(prob, state_values(prob), u0_map), p
+    return remake_buffer(prob, state_values(prob), keys(u0), values(u0)), p
 end
 
-function _updated_u0_p_symmap(prob, u0, ::Val{false}, p_map, ::Val{true}, t0)
-    p = first(p_map)
+function _updated_u0_p_symmap(prob, u0, ::Val{false}, p, ::Val{true}, t0)
     isdep = any(symbolic_type(v) !== NotSymbolic() for (_, v) in p)
-    isdep || return u0, remake_symbolic_buffer(prob, parameter_values(prob), p_map)
+    isdep || return u0, remake_buffer(prob, parameter_values(prob), keys(p), values(p))
 
     if detect_cycles(prob, p, parameter_symbols(prob))
         throw(CyclicDependencyError(p, parameter_symbols(prob)))
@@ -2096,7 +2051,7 @@ function _updated_u0_p_symmap(prob, u0, ::Val{false}, p_map, ::Val{true}, t0)
     end
 
     isdep = any(symbolic_type(v) !== NotSymbolic() for (_, v) in p)
-    isdep || return u0, remake_symbolic_buffer(prob, parameter_values(prob), p_map)
+    isdep || return u0, remake_buffer(prob, parameter_values(prob), keys(p), values(p))
 
     # FIXME: need to provide `p` since the observed function expects an `MTKParameters`
     # this is sort of an implicit dependency on MTK. The values of `p` won't actually be
@@ -2108,18 +2063,16 @@ function _updated_u0_p_symmap(prob, u0, ::Val{false}, p_map, ::Val{true}, t0)
     for (k, v) in p
         p[k] = symbolic_type(v) === NotSymbolic() ? v : getsym(prob, v)(temp_state)
     end
-    return u0, remake_symbolic_buffer(prob, parameter_values(prob), p_map)
+    return u0, remake_buffer(prob, parameter_values(prob), keys(p), values(p))
 end
 
-function _updated_u0_p_symmap(prob, u0_map, ::Val{true}, p_map, ::Val{true}, t0)
-    u0 = first(u0_map)
-    p = first(p_map)
+function _updated_u0_p_symmap(prob, u0, ::Val{true}, p, ::Val{true}, t0)
     isu0dep = any(symbolic_type(v) !== NotSymbolic() for (_, v) in u0)
     ispdep = any(symbolic_type(v) !== NotSymbolic() for (_, v) in p)
 
     if !isu0dep && !ispdep
-        return remake_symbolic_buffer(prob, state_values(prob), u0_map),
-            remake_symbolic_buffer(prob, parameter_values(prob), p_map)
+        return remake_buffer(prob, state_values(prob), keys(u0), values(u0)),
+            remake_buffer(prob, parameter_values(prob), keys(p), values(p))
     end
 
     varmap = merge(u0, p)
@@ -2146,8 +2099,8 @@ function _updated_u0_p_symmap(prob, u0_map, ::Val{true}, p_map, ::Val{true}, t0)
         end
         p[k] = v
     end
-    return remake_symbolic_buffer(prob, state_values(prob), u0_map),
-        remake_symbolic_buffer(prob, parameter_values(prob), p_map)
+    return remake_buffer(prob, state_values(prob), keys(u0), values(u0)),
+        remake_buffer(prob, parameter_values(prob), keys(p), values(p))
 end
 
 """

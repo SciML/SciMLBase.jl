@@ -594,35 +594,30 @@ end
     @test remake(prob; u0 = [x[1] => 9.0])[x] == [9.0, 6.0]
     @test remake(prob; u0 = [:x => [7.0, 8.0]])[x] == [7.0, 8.0]
 
-    # expressions, as the value of an element and depending on one
-    @test remade([m => [10.0, 20.0, 30.0], m[1] => 2c, c => 4.0]) ==
-        [K, [8.0, 20.0, 30.0], 4.0, [1, 2]]
-    @test remade([m[1] => m[2]]) == [K, [2.0, 2.0, 3.0], 1.0, [1, 2]]
+    # expressions that depend on an element or on its array
     @test remade([m[1] => 4.0, c => m[1] + m[2]]) == [K, [4.0, 2.0, 3.0], 6.0, [1, 2]]
     @test remade([m[1] => 4.0, c => sum(m)]) == [K, [4.0, 2.0, 3.0], 9.0, [1, 2]]
     @test remade([m => 10M, m[1] => 4.0, c => sum(m)]) ==
         [K, [4.0, 20.0, 30.0], 54.0, [1, 2]]
-    @test remade([m[1] => 2c, k[1, 1] => sum(m), c => 4.0]) ==
-        [[13.0; 2.0;;], [8.0, 2.0, 3.0], 4.0, [1, 2]]
-    @test remade([m[1] => 4.0, k[1, 1] => sum(m), c => sum(k)]) ==
-        [[9.0; 2.0;;], [4.0, 2.0, 3.0], 11.0, [1, 2]]
-    @test remade([m[1] => 2x[1], c => sum(m)]) == [K, [10.0, 2.0, 3.0], 15.0, [1, 2]]
-    @test remade([m => [77.0, 20.0, 30.0], m[1] => 2x[1], c => sum(m)]) ==
-        [K, [10.0, 20.0, 30.0], 60.0, [1, 2]]
-    @test remade([m[1] => 2x[1], c => sum(m)]; u0 = [x[1] => 1.0]) ==
-        [K, [2.0, 2.0, 3.0], 7.0, [1, 2]]
-    @test_throws SciMLBase.CyclicDependencyError remake(prob; p = [m[1] => 2c, c => m[1]])
+    @test remake(prob; p = [m[1] => 4.0], u0 = [x[1] => sum(m)])[x] == [9.0, 6.0]
+
+    # an expression for an element, or a value that is not an array of the right size
     for p in (
-            [m[1] => 2c, c => sum(m)],
-            [m => 10M, m[1] => 2c, c => sum(m)],
-            [m[1] => sum(m)],
-            [m[1] => sum(k), k[1, 1] => sum(m)],
+            [m[1] => 2c], [m[1] => m[2]], [m[1] => sum(m)], [m => 10M, m[1] => 2x[1]],
+            [m => [1.0, 2.0], m[1] => 4.0], [m => missing, m[1] => 4.0],
         )
-        @test_throws SciMLBase.CyclicDependencyError remade(p; build_initializeprob = false)
+        @test_throws ArgumentError remake(prob; p)
     end
 
     dual = ForwardDiff.Dual(3.0, 1.0)
     prob2 = remake(prob; p = [k[1, 1] => dual], build_initializeprob = false)
     @test prob2.ps[k[1, 1]] === dual
     @test ForwardDiff.value.(prob2.ps[k]) == [3.0; 2.0;;]
+
+    # the other elements take the default value of the array if `remake` uses defaults
+    @parameters q[1:2] = [1.0, 2.0]
+    sys = complete(System([D(x[1]) ~ q[1], D(x[2]) ~ q[2]], t, [x], [q]; name = :sys))
+    prob = remake(ODEProblem(sys, [x => [5.0, 6.0]], (0.0, 1.0)); p = [q => [7.0, 8.0]])
+    @test remake(prob; p = [q[1] => 3.0]).ps[q] == [3.0, 8.0]
+    @test remake(prob; p = [q[1] => 3.0], use_defaults = true).ps[q] == [3.0, 2.0]
 end
