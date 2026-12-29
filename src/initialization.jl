@@ -232,14 +232,24 @@ _vec(v::AbstractVector) = v
 # Check residual against abstol. Scalar abstol uses the usual scalar residual
 # norm; array abstol uses a weighted residual (componentwise / abstol) so vector
 # tolerances do not MethodError on `normresid > abstol` (OrdinaryDiffEq #1214).
+# Device arrays without fast scalar indexing (e.g. JLArrays) launch kernels for
+# broadcast/reduce; their storage is host memory, so bulk `Array(x)` (memcpy)
+# reads values without kernels. Use it for the CheckInit mask/norm on device
+# arrays; CPU arrays keep the existing path without a copy.
+@inline _checkinit_host(x) = x isa AbstractArray && !ArrayInterface.fast_scalar_indexing(x) ?
+    Array(x) : x
+@inline function _checkinit_normresid(resid, integrator, t)
+    x = _checkinit_host(resid)
+    return isdefined(integrator.opts, :internalnorm) ?
+        integrator.opts.internalnorm(x, t) : norm(x)
+end
 @inline function exceeds_checkinit_abstol(resid, abstol::Number, integrator, t)
-    normresid = isdefined(integrator.opts, :internalnorm) ?
-        integrator.opts.internalnorm(resid, t) : norm(resid)
-    return normresid > abstol
+    return _checkinit_normresid(resid, integrator, t) > abstol
 end
 @inline function exceeds_checkinit_abstol(resid, abstol, integrator, t)
+    x = _checkinit_host(resid)
     weighted = isdefined(integrator.opts, :internalnorm) ?
-        integrator.opts.internalnorm(resid ./ abstol, t) : norm(resid ./ abstol)
+        integrator.opts.internalnorm(x ./ abstol, t) : norm(x ./ abstol)
     return weighted > 1
 end
 
@@ -252,7 +262,14 @@ end
 
 function _checkinit_algebraic_rows(M::LinearAlgebra.Diagonal)
     d = parent(M)
-    return any(iszero, d) ? convert(Vector{Bool}, map(iszero, d)) : nothing
+    if ArrayInterface.fast_scalar_indexing(d)
+        # CPU/sparse parent: original host map without a copy. Sparse `any`/`map`
+        # account for implicit zeros without densifying the diagonal.
+        return any(iszero, d) ? convert(Vector{Bool}, map(iszero, d)) : nothing
+    end
+    # Device parent: bulk host copy only (memcpy, no kernel for `any`/`map`).
+    h = Array(d)
+    return any(iszero, h) ? map(iszero, h) : nothing
 end
 
 """
@@ -282,14 +299,17 @@ function get_initial_values(
     update_coefficients!(M, u0, p, t)
     tmp = evaluate_f(integrator, prob, f, isinplace, u0, p, t)
     if tmp isa AbstractArray && !ArrayInterface.fast_scalar_indexing(tmp)
-        algebraic_eqs = copyto!(similar(_vec(tmp), Bool), algebraic_eqs)
+        # Device residual: mask and norm on host via bulk copy (no kernels).
+        masked = algebraic_eqs .* Array(_vec(tmp))
+        if exceeds_checkinit_abstol(masked, abstol, integrator, t)
+            throw(CheckInitFailureError(_checkinit_normresid(masked, integrator, t), abstol, true))
+        end
+        return u0, p, true
     end
     tmp = ArrayInterface.restructure(tmp, algebraic_eqs .* _vec(tmp))
 
     if exceeds_checkinit_abstol(tmp, abstol, integrator, t)
-        normresid = isdefined(integrator.opts, :internalnorm) ?
-            integrator.opts.internalnorm(tmp, t) : norm(tmp)
-        throw(CheckInitFailureError(normresid, abstol, true))
+        throw(CheckInitFailureError(_checkinit_normresid(tmp, integrator, t), abstol, true))
     end
     return u0, p, true
 end
@@ -305,9 +325,7 @@ function get_initial_values(
     resid = evaluate_f(integrator, prob, f, isinplace, u0, p, t)
 
     if exceeds_checkinit_abstol(resid, abstol, integrator, t)
-        normresid = isdefined(integrator.opts, :internalnorm) ?
-            integrator.opts.internalnorm(resid, t) : norm(resid)
-        throw(CheckInitFailureError(normresid, abstol, false))
+        throw(CheckInitFailureError(_checkinit_normresid(resid, integrator, t), abstol, false))
     end
     return u0, p, true
 end
