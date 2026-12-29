@@ -63,6 +63,7 @@ using Distributions
 using Enzyme
 using ForwardDiff
 using FunctionProperties
+using JLArrays
 using Makie
 using Measurements
 using MonteCarloMeasurements
@@ -86,6 +87,7 @@ using Zygote
             :SciMLBaseEnzymeExt,
             :SciMLBaseForwardDiffExt,
             :SciMLBaseFunctionPropertiesExt,
+            :SciMLBaseJLArraysExt,
             :SciMLBaseMakieExt,
             :SciMLBaseMeasurementsExt,
             :SciMLBaseMonteCarloMeasurementsExt,
@@ -109,6 +111,7 @@ end
 # is expected to wire its internals to an optional dependency.
 const _ei_own_internals = (
     :_checkinit_algebraic_rows,
+    :_checkinit_materialize_host,
     :set_mooncakeoriginator_if_mooncake,
     :DualEltypeChecker,
     :_reshape, :add_labels!, :anyeltypedual, :build_linear_solution, :checkkwargs,

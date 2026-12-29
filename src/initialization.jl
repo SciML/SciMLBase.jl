@@ -232,25 +232,42 @@ _vec(v::AbstractVector) = v
 # Check residual against abstol. Scalar abstol uses the usual scalar residual
 # norm; array abstol uses a weighted residual (componentwise / abstol) so vector
 # tolerances do not MethodError on `normresid > abstol` (OrdinaryDiffEq #1214).
-# Device arrays without fast scalar indexing (e.g. JLArrays) launch kernels for
-# broadcast/reduce; their storage is host memory, so bulk `Array(x)` (memcpy)
-# reads values without kernels. Use it for the CheckInit mask/norm on device
-# arrays; CPU arrays keep the existing path without a copy.
-@inline _checkinit_host(x) = x isa AbstractArray && !ArrayInterface.fast_scalar_indexing(x) ?
-    Array(x) : x
+# Some device backends store data in host memory but launch kernels for
+# broadcast/reduce, which a kernel-less backend (e.g. 32-bit POCL) cannot run.
+# Such a backend opts in to a bulk host copy (`Array(x)`, i.e. memcpy) for the
+# CheckInit mask/norm: `_checkinit_materialize_host` is `false` by default and
+# `true` only for the opted-in backend, in its extension. The opt-in is
+# backend-specific on purpose: `ArrayInterface.fast_scalar_indexing` being
+# `false` (e.g. for Tracker) says nothing about host transfer, and must not
+# force an `Array` copy, which would sever tracked values.
+_checkinit_materialize_host(::Any) = false
+@inline _checkinit_host_copy(x) =
+    _checkinit_materialize_host(typeof(x)) ? Array(x) : x
 @inline function _checkinit_normresid(resid, integrator, t)
-    x = _checkinit_host(resid)
-    return isdefined(integrator.opts, :internalnorm) ?
-        integrator.opts.internalnorm(x, t) : norm(x)
+    if isdefined(integrator.opts, :internalnorm)
+        # A user norm always dispatches on the original residual, never a host copy.
+        return integrator.opts.internalnorm(resid, t)
+    end
+    return norm(_checkinit_host_copy(resid))
 end
 @inline function exceeds_checkinit_abstol(resid, abstol::Number, integrator, t)
     return _checkinit_normresid(resid, integrator, t) > abstol
 end
 @inline function exceeds_checkinit_abstol(resid, abstol, integrator, t)
-    x = _checkinit_host(resid)
-    weighted = isdefined(integrator.opts, :internalnorm) ?
-        integrator.opts.internalnorm(x ./ abstol, t) : norm(x ./ abstol)
-    return weighted > 1
+    if isdefined(integrator.opts, :internalnorm)
+        if resid isa AbstractArray && _checkinit_materialize_host(typeof(resid))
+            # Keep the callback dispatch on the device residual without launching
+            # a kernel for `./`: divide the host copies, restore the device type.
+            weighted = ArrayInterface.restructure(
+                resid, Array(resid) ./ _checkinit_host_copy(abstol)
+            )
+        else
+            weighted = resid ./ abstol
+        end
+        return integrator.opts.internalnorm(weighted, t) > 1
+    end
+    weighted = _checkinit_host_copy(resid) ./ _checkinit_host_copy(abstol)
+    return norm(weighted) > 1
 end
 
 function _checkinit_algebraic_rows(M)
@@ -262,12 +279,12 @@ end
 
 function _checkinit_algebraic_rows(M::LinearAlgebra.Diagonal)
     d = parent(M)
-    if ArrayInterface.fast_scalar_indexing(d)
+    if !_checkinit_materialize_host(typeof(d))
         # CPU/sparse parent: original host map without a copy. Sparse `any`/`map`
         # account for implicit zeros without densifying the diagonal.
         return any(iszero, d) ? convert(Vector{Bool}, map(iszero, d)) : nothing
     end
-    # Device parent: bulk host copy only (memcpy, no kernel for `any`/`map`).
+    # Opted-in device parent: bulk host copy only (memcpy, no kernel for `any`/`map`).
     h = Array(d)
     return any(iszero, h) ? map(iszero, h) : nothing
 end
@@ -298,9 +315,16 @@ function get_initial_values(
     algebraic_eqs === nothing && return u0, p, true
     update_coefficients!(M, u0, p, t)
     tmp = evaluate_f(integrator, prob, f, isinplace, u0, p, t)
-    if tmp isa AbstractArray && !ArrayInterface.fast_scalar_indexing(tmp)
-        # Device residual: mask and norm on host via bulk copy (no kernels).
-        masked = algebraic_eqs .* Array(_vec(tmp))
+    if tmp isa AbstractArray && _checkinit_materialize_host(typeof(tmp))
+        # Opted-in device residual without kernels for the mask: bulk-copy to
+        # the host, mask there, and restore the original shape, so matrix norms
+        # and matrix tolerances see the residual's dimensions. A user
+        # `internalnorm` is dispatched on the device residual again.
+        host = Array(tmp)
+        masked = ArrayInterface.restructure(host, algebraic_eqs .* vec(host))
+        if isdefined(integrator.opts, :internalnorm)
+            masked = ArrayInterface.restructure(tmp, masked)
+        end
         if exceeds_checkinit_abstol(masked, abstol, integrator, t)
             throw(CheckInitFailureError(_checkinit_normresid(masked, integrator, t), abstol, true))
         end
