@@ -428,3 +428,40 @@ end
     prob2 = remake(ODEProblem((u, p, t) -> 2 .* u, nothing, nothing); f = f)
     @test SciMLBase.specialization(prob2.f) == SciMLBase.FullSpecialize
 end
+
+struct RemakeKwargsInitFunctor end
+(::RemakeKwargsInitFunctor)(du, u, p, t) = du .= p .* u
+struct RemakeNoKwargsInitFunctor end
+(::RemakeNoKwargsInitFunctor)(du, u, p, t) = du .= p .* u
+const remake_init_kwargs_recorded = Ref{Any}(nothing)
+function SciMLBase.remake_initialization_data(
+        sys, scimlfn::ODEFunction{<:Any, <:Any, RemakeKwargsInitFunctor},
+        u0, t0, p, newu0, newp, kwargs...)
+    remake_init_kwargs_recorded[] = kwargs
+    return nothing
+end
+function SciMLBase.remake_initialization_data(
+        sys, scimlfn::ODEFunction{<:Any, <:Any, RemakeNoKwargsInitFunctor},
+        u0, t0, p, newu0, newp)
+    remake_init_kwargs_recorded[] = :no_kwargs_method
+    return nothing
+end
+
+@testset "remake forwards kwargs to remake_initialization_data when supported" begin
+    sys = SymbolCache([:x, :y], [:a, :b], :t)
+    for (functor, expected) in [
+        (RemakeKwargsInitFunctor(), (:warn_initialize_determined => false,)),
+        (RemakeNoKwargsInitFunctor(), :no_kwargs_method),
+    ]
+        remake_init_kwargs_recorded[] = nothing
+        prob = ODEProblem(ODEFunction(functor; sys), [1.0, 2.0], (0.0, 1.0), [3.0, 4.0])
+        prob2 = remake(prob; p = [5.0, 6.0], warn_initialize_determined = false)
+        @test prob2.p == [5.0, 6.0]
+        @test remake_init_kwargs_recorded[] == expected
+    end
+
+    prob = ODEProblem(lorenz!, [1.0, 2.0, 3.0], (0.0, 1.0), [10.0, 20.0, 30.0])
+    prob2 = remake(prob; p = [11.0, 21.0, 31.0], tstops = [0.5])
+    @test prob2.p == [11.0, 21.0, 31.0]
+    @test prob2.kwargs[:tstops] == [0.5]
+end

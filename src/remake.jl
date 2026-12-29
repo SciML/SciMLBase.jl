@@ -204,6 +204,20 @@ function remake(
     T{iip, spec}(args...; props..., kwargs...)
 end
 
+# Older `remake_initialization_data` methods do not accept the forwarded
+# kwargs; retry without them so those systems keep working.
+function _remake_initialization_data(sys, scimlfn, u0, t0, p, newu0, newp, _kwargs)
+    try
+        return remake_initialization_data(
+            sys, scimlfn, u0, t0, p, newu0, newp, _kwargs...)
+    catch e
+        if e isa MethodError && e.f === remake_initialization_data
+            return remake_initialization_data(sys, scimlfn, u0, t0, p, newu0, newp)
+        end
+        rethrow()
+    end
+end
+
 """
     remake(prob::ODEProblem; f = missing, u0 = missing, tspan = missing,
            p = missing, kwargs = missing, _kwargs...)
@@ -231,11 +245,11 @@ function remake(prob::ODEProblem; f = missing,
 
     if build_initializeprob
         if f !== missing && has_initialization_data(f)
-            initialization_data = remake_initialization_data(
-                prob.f.sys, f, u0, tspan[1], p, newu0, newp, _kwargs...)
+            initialization_data = _remake_initialization_data(
+                prob.f.sys, f, u0, tspan[1], p, newu0, newp, _kwargs)
         else
-            initialization_data = remake_initialization_data(
-                prob.f.sys, prob.f, u0, tspan[1], p, newu0, newp, _kwargs...)
+            initialization_data = _remake_initialization_data(
+                prob.f.sys, prob.f, u0, tspan[1], p, newu0, newp, _kwargs)
         end
     else
         initialization_data = nothing
