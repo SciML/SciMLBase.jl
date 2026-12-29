@@ -47,6 +47,25 @@ Base.Array(b::BulkOnly) = copy(b.data)
 LinearAlgebra.norm(::BulkOnly) = error("native reduction disabled")
 SciMLBase._checkinit_materialize_host(::Type{BulkOnly}) = true
 
+# A slow-indexing residual that only broadcasts with a mask on its own backend.
+struct NativeOnly{T} <: AbstractVector{T}
+    data::Vector{T}
+end
+Base.size(x::NativeOnly) = size(x.data)
+Base.getindex(x::NativeOnly, i::Int) = x.data[i]
+Base.setindex!(x::NativeOnly, value, i::Int) = (x.data[i] = value; x)
+ArrayInterface.fast_scalar_indexing(::Type{<:NativeOnly}) = false
+Base.similar(x::NativeOnly, ::Type{T}) where {T} = NativeOnly{T}(similar(x.data, T))
+Base.similar(x::NativeOnly, ::Type{T}, dims::Dims) where {T} = NativeOnly{T}(similar(x.data, T, dims))
+Base.copyto!(x::NativeOnly, source::AbstractVector) = (copyto!(x.data, source); x)
+Base.Broadcast.broadcasted(::typeof(*), mask::Vector{Bool}, x::NativeOnly) =
+    error("native broadcast rejects host arrays")
+Base.Broadcast.broadcasted(::typeof(*), mask::NativeOnly{Bool}, x::NativeOnly) =
+    NativeOnly(mask.data .* x.data)
+Base.Broadcast.broadcasted(::typeof(/), x::NativeOnly, tolerance::NativeOnly) =
+    NativeOnly(x.data ./ tolerance.data)
+Base.copy(x::NativeOnly) = NativeOnly(copy(x.data))
+
 @testset "CheckInit with sparse and diagonal mass matrices" begin
     u0 = [1.0, 1.0]
     integrator = CheckIntegrator(u0, nothing, 0.0, (;))
@@ -193,4 +212,22 @@ end
     end
     @test check_dae(BulkOnly([0.25, 0.0])) == (u0, nothing, true)
     @test_throws SciMLBase.CheckInitFailureError check_dae(BulkOnly([1.0, 0.0]))
+end
+
+@testset "CheckInit preserves the native mask for slow residuals" begin
+    u0 = [1.0, 1.0]
+    integrator = CheckIntegrator(u0, nothing, 0.0, (;))
+    function check(residual; abstol)
+        f = ODEFunction{false}((u, p, t) -> residual; mass_matrix = Diagonal([1.0, 0.0]))
+        prob = ODEProblem(f, u0, (0.0, 1.0))
+        return SciMLBase.get_initial_values(
+            prob, integrator, f, SciMLBase.CheckInit(), Val(false); abstol = abstol
+        )
+    end
+    for tolerance in (0.5, NativeOnly([0.5, 0.5]))
+        @test check(NativeOnly([5.0, 0.25]); abstol = tolerance) == (u0, nothing, true)
+        @test_throws SciMLBase.CheckInitFailureError check(
+            NativeOnly([5.0, 1.0]); abstol = tolerance
+        )
+    end
 end

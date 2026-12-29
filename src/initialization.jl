@@ -293,6 +293,10 @@ function get_initial_values(
     algebraic_eqs === nothing && return u0, p, true
     update_coefficients!(M, u0, p, t)
     tmp = evaluate_f(integrator, prob, f, isinplace, u0, p, t)
+    if tmp isa AbstractArray && !_checkinit_materialize_host(typeof(tmp)) &&
+            !ArrayInterface.fast_scalar_indexing(tmp)
+        algebraic_eqs = copyto!(similar(_vec(tmp), Bool), algebraic_eqs)
+    end
     host = _checkinit_host_copy(tmp)
     masked = ArrayInterface.restructure(host, algebraic_eqs .* _vec(host))
     if _checkinit_materialize_host(typeof(tmp)) && isdefined(integrator.opts, :internalnorm)
