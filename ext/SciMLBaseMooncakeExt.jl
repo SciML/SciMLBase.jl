@@ -873,16 +873,17 @@ function _accumulate_original_sol!(A::CoDual, c, rA)
         end
         dp = increment!!(dp, dpk)
     end
-    # A solution without `prob`, such as an optimization solution, has no place for the
-    # parameter part, which is fine as long as there is none.
-    hasfield(typeof(sol_fdata.data), :prob) || _has_gradient(dp) || return rA
+    if !hasfield(typeof(sol), :prob)
+        # No place for the parameter part, for instance in an optimization solution.
+        SciMLBase._iszero_cotangent(dp) || throw(SciMLBase._parameter_cotangent_error(sol))
+        return rA
+    end
     return _accumulate_parameters!(rA, sol_fdata, dp)
 end
 
-function _range_slice_error()
-    return ArgumentError(
-        "Reverse-mode differentiation of `sol[sym, inds...]` covers a range `sol[sym]` only for a key that does not depend on the solve, such as a grid."
-    )
+SciMLBase._iszero_cotangent(::NoTangent) = true
+function SciMLBase._iszero_cotangent(x::Union{Mooncake.Tangent, Mooncake.MutableTangent})
+    return all(SciMLBase._iszero_cotangent, x.fields)
 end
 
 function _pde_getindex_rrule(A::CoDual, sym::CoDual, inds::CoDual...)
@@ -894,17 +895,16 @@ function _pde_getindex_rrule(A::CoDual, sym::CoDual, inds::CoDual...)
         Δ = tangent(y.dx, dy)
         constant = false
         if !isempty(is)
-            # `sol[sym, inds...]` is `sol[sym][inds...]` in the interface. A range, such as a
-            # grid, has a tangent of its fields rather than of its elements: a slice of it
-            # scatters nothing, and the hook must return `nothing` for its key.
-            field = primal(A)[s]
-            constant = field isa AbstractRange
-            Δfield = fill!(similar(field), 0)
+            # `sol[sym, inds...]` is `sol[sym][inds...]` in the interface. A slice that is a
+            # range, of a grid for instance, has a tangent of its fields rather than of its
+            # elements: it scatters nothing, and the hook must return `nothing` for its key.
+            constant = primal(y) isa AbstractRange
+            Δfield = fill!(similar(primal(A)[s]), 0)
             constant || (view(Δfield, is...) .+= Δ)  # accumulates over a repeated index
             Δ = Δfield
         end
         c = pde_index_cotangent(primal(A), s, Δ)
-        constant && c !== nothing && throw(_range_slice_error())
+        constant && c !== nothing && throw(SciMLBase._range_slice_error())
         rA = _accumulate_original_sol!(A, c, instantiate(lzr_A))
         return (NoRData(), rA, NoRData(), map(_ -> NoRData(), inds)...)
     end

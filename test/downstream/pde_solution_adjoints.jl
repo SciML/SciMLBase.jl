@@ -261,20 +261,22 @@ end
 end
 
 # A discretizer whose solver gives an optimization solution, which has no `prob`: its parameters
-# are those of its cache. The states are the field `:u`, and `:v` is observed from them without
-# the parameters.
+# are those of its cache. The states are the field `:u`, `:v` is observed from them without the
+# parameters, and `:w` with them.
 struct FitMetadata <: SciMLBase.AbstractDifferentiableDiscretizationMetadata{Val(false)} end
 const FitSolution{T, N, S} = SciMLBase.PDENoTimeSolution{T, N, S, FitMetadata}
 
 observe_square(u, p) = u .^ 2
+observe_offset(u, p) = (p[1] - 2)^2 .* u
 
 function SciMLBase.PDENoTimeSolution(sol::SciMLBase.OptimizationSolution, md::FitMetadata)
-    fields = Dict(:u => copy(sol.u), :v => observe_square(sol.u, sol.cache.p))
+    p = sol.cache.p
+    fields = Dict(:u => copy(sol.u), :v => observe_square(sol.u, p), :w => observe_offset(sol.u, p))
     return SciMLBase.PDENoTimeSolution{
         eltype(sol.u), 1, typeof(fields), typeof(md), typeof(sol), Nothing, Vector{Symbol},
         Vector{Symbol}, Nothing, typeof(sol.alg), Nothing, typeof(sol.stats),
     }(
-        fields, sol, nothing, [:x], [:u, :v], md, nothing, sol.alg, nothing, sol.retcode,
+        fields, sol, nothing, [:x], [:u, :v, :w], md, nothing, sol.alg, nothing, sol.retcode,
         sol.stats
     )
 end
@@ -284,12 +286,13 @@ Base.getindex(A::FitSolution, sym::Symbol) = A.u[sym]
 function SciMLBase.pde_index_cotangent(A::FitSolution, sym, Δ)
     sym === :u && return (; u = collect(Δ), observed = ())
     sym === :v && return (; u = nothing, observed = [(observe_square, collect(Δ))])
+    sym === :w && return (; u = nothing, observed = [(observe_offset, collect(Δ))])
     return nothing
 end
 
-function fitted(x)
+function fitted(x, p = [2.0])
     cache = SciMLBase.DefaultOptimizationCache(
-        OptimizationFunction((u, p) -> sum(abs2, u .- p)), [2.0]
+        OptimizationFunction((u, p) -> sum(abs2, u .- p[1])), p
     )
     return SciMLBase.wrap_sol(SciMLBase.build_solution(cache, nothing, x, 0.0), FitMetadata())
 end
@@ -297,8 +300,17 @@ end
 # Enzyme stops on an assertion of its own in the constructor rule of this wrapper.
 @testset "a solution without `prob`, $(backend_name(backend))" for backend in (ZYGOTE, MOONCAKE)
     x0 = [0.5, 1.5]
-    for loss in (x -> sum(abs2, fitted(x)[:u]), x -> sum(abs2, fitted(x)[:v]))
+    # `:w` has a parameter cotangent, which is zero at `p = [2.0]`.
+    @testset "$sym" for sym in (:u, :v, :w)
+        loss(x) = sum(abs2, fitted(x)[sym])
         @test DifferentiationInterface.gradient(loss, backend, x0) ≈ ForwardDiff.gradient(loss, x0)
+    end
+    # Another one has no place to go. In a dictionary Mooncake gives it a tangent of a type that
+    # the rules do not know.
+    for p in (backend === MOONCAKE ? ([3.0], IdDict(1 => 3.0)) : ([3.0],))
+        @test_throws "needs a solution with a `prob`" DifferentiationInterface.gradient(
+            x -> sum(fitted(x, p)[:w]), backend, x0
+        )
     end
 end
 
@@ -328,15 +340,28 @@ end
     @test DifferentiationInterface.gradient(direct, MOONCAKE, [2.0]) ≈ [1.0]
 end
 
-# A range that the hook maps back to the states. A slice of it has no cotangent per element
-# under Mooncake and Enzyme, which give a range a tangent of its fields.
-struct StateGridKey end
-Base.getindex(A::GridSolution, ::StateGridKey) = range(0.0, 1.0; length = A.disc_data.n)
-Base.getindex(A::GridSolution, key::StateGridKey, inds...) = A[key][inds...]
+# A grid that moves with a state, as a range.
+struct MovingGridKey end
+function Base.getindex(A::GridSolution, ::MovingGridKey)
+    return range(A.original_sol.u[3][2]; step = 0.5, length = A.disc_data.n)
+end
+Base.getindex(A::GridSolution, key::MovingGridKey, inds...) = A[key][inds...]
 function SciMLBase.pde_index_cotangent(
-        A::SciMLBase.PDETimeSeriesSolution{T, N, S, GridMetadata}, ::StateGridKey, Δ
+        A::SciMLBase.PDETimeSeriesSolution{T, N, S, GridMetadata}, ::MovingGridKey, Δ
     ) where {T, N, S}
-    return (; u = [zero(u) for u in A.original_sol.u], observed = ())
+    Δu = [zero(u) for u in A.original_sol.u]
+    Δu[3][2] = sum(Δ)
+    return (; u = Δu, observed = ())
+end
+
+@testset "points of a moving grid, $(backend_name(backend))" for backend in BACKENDS
+    for loss in (
+            ps -> abs2(wrapped(ps, md)[MovingGridKey(), 2]),
+            ps -> sum(abs2, wrapped(ps, md)[MovingGridKey(), [1, 3]]),
+        )
+        @test DifferentiationInterface.gradient(loss, backend, p0) ≈
+            ForwardDiff.gradient(loss, p0) rtol = 1.0e-4
+    end
 end
 
 @testset "without the hooks the rules error instead of guessing" begin
@@ -358,10 +383,11 @@ end
     @test_throws "cannot return the cotangent" DifferentiationInterface.gradient(
         x -> sum(wrapped(p0, md)(0.5, Scaled(x[1], x[2:3]))), ENZYME, [0.5, 0.3, 0.4]
     )
-    # A slice of a range that depends on the solve.
+    # A slice of the moving grid that is a range itself, which has a tangent of its fields rather
+    # than of its elements.
     for backend in (MOONCAKE, ENZYME)
-        @test_throws "covers a range" DifferentiationInterface.gradient(
-            ps -> (sol = wrapped(ps, md); sum(sol[:u, 3, 1:2] .* sol[StateGridKey(), 1:2])),
+        @test_throws "a result that is a range" DifferentiationInterface.gradient(
+            ps -> (sol = wrapped(ps, md); sum(sol[:u, 3, 1:2] .* sol[MovingGridKey(), 1:2])),
             backend, p0
         )
     end

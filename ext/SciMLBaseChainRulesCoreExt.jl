@@ -291,10 +291,13 @@ end
 # evaluation back to the solver's solution is the discretizer's, through
 # `pde_index_cotangent` and `pde_call_cotangent`. Other metadata gets no rule here.
 
+SciMLBase._iszero_cotangent(::AbstractZero) = true
+SciMLBase._iszero_cotangent(x::ChainRulesCore.Tangent) = all(SciMLBase._iszero_cotangent, x)
+
 # The cotangent of `A.original_sol` that a hook describes, with the observed terms pulled
 # back through the AD system in use. Their parameter part goes in `prob.p`, where the
-# solver's rules look for the parameter cotangent of an observed value. Without one, the
-# cotangent has no `prob`, which an optimization solution, for instance, does not have.
+# solver's rules look for the parameter cotangent of an observed value. A solution without a
+# `prob`, an optimization solution for instance, has no place for one.
 function _original_sol_cotangent(config, A, c)
     c === nothing && return NoTangent()
     sol = A.original_sol
@@ -322,7 +325,10 @@ function _original_sol_cotangent(config, A, c)
         end
         Δp = Δp + ChainRulesCore.unthunk(dp)
     end
-    Δp isa AbstractZero && return ChainRulesCore.Tangent{typeof(sol)}(; u = Δu)
+    if Δp isa AbstractZero || !hasfield(typeof(sol), :prob)
+        SciMLBase._iszero_cotangent(Δp) || throw(SciMLBase._parameter_cotangent_error(sol))
+        return ChainRulesCore.Tangent{typeof(sol)}(; u = Δu)
+    end
     Δprob = ChainRulesCore.Tangent{typeof(sol.prob)}(; p = Δp)
     return ChainRulesCore.Tangent{typeof(sol)}(; u = Δu, prob = Δprob)
 end

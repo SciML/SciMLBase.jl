@@ -228,6 +228,24 @@ function pde_call_cotangent(
     )
 end
 
+# Whether a cotangent is certainly zero. The AD extensions add their own tangent types, and
+# anything else is not certain.
+_iszero_cotangent(x::Number) = iszero(x)
+_iszero_cotangent(x::Union{AbstractArray, Tuple, NamedTuple}) = all(_iszero_cotangent, x)
+_iszero_cotangent(::Any) = false
+
+# The errors that the rules of the AD extensions share.
+function _parameter_cotangent_error(sol)
+    return ArgumentError(
+        lazy"Reverse-mode differentiation of an observed value that depends on the parameters needs a solution with a `prob`, which a $(nameof(typeof(sol))) does not have."
+    )
+end
+function _range_slice_error()
+    return ArgumentError(
+        "Reverse-mode differentiation of `sol[sym, inds...]` covers a result that is a range only for a key that does not depend on the solve, such as a grid."
+    )
+end
+
 function Base.show(io::IO, m::MIME"text/plain", A::PDETimeSeriesSolution)
     println(io, string("retcode: ", A.retcode))
     println(io, string("Interpolation: "), typeof(A.interp))
