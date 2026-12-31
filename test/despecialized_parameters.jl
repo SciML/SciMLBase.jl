@@ -241,3 +241,50 @@ end
     wrapped_f(du, [3.0], params, 0.0)
     @test du == [-6.0]
 end
+
+struct ForwardingTestParameters
+    rate::Float64
+    hook_types::Vector{DataType}
+end
+
+_concrete_rate(p, x) = p.rate * x
+
+function SymbolicIndexingInterface.with_concrete_parameters(
+        f, p::ForwardingTestParameters, args...
+    )
+    push!(p.hook_types, typeof(p))
+    return f(p, args...)
+end
+
+@testset "with_concrete_parameters forwards through DespecializedParameters" begin
+    plain_inner = DespecializedCallParameters(2.0)
+    plain_types = DataType[]
+    plain_res = SymbolicIndexingInterface.with_concrete_parameters(
+        SciMLBase.DespecializedParameters(plain_inner), 4.0
+    ) do p, x
+        push!(plain_types, typeof(p))
+        return @inferred _concrete_rate(p, x)
+    end
+    @test plain_res == 8.0
+    @test plain_res isa Float64
+    @test plain_types == [DespecializedCallParameters]
+
+    inner = ForwardingTestParameters(3.0, DataType[])
+    wrapped = SciMLBase.DespecializedParameters(inner)
+    call_types = DataType[]
+    res = SymbolicIndexingInterface.with_concrete_parameters(wrapped, 4.0) do p, x
+        push!(call_types, typeof(p))
+        return @inferred _concrete_rate(p, x)
+    end
+    @test res == 12.0
+    @test res isa Float64
+    @test call_types == [ForwardingTestParameters]
+    @test inner.hook_types == [ForwardingTestParameters]
+
+    direct_inner = ForwardingTestParameters(3.0, DataType[])
+    direct_res = @inferred SymbolicIndexingInterface.with_concrete_parameters(
+        _concrete_rate, direct_inner, 4.0
+    )
+    @test direct_res == 12.0
+    @test direct_inner.hook_types == [ForwardingTestParameters]
+end
