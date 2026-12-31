@@ -27,35 +27,30 @@ import SciMLStructures
 # existing behavior — its nested-AD path already produces partial-`NamedTuple`
 # problem cotangents (the `getproperty` rrule in the ChainRulesCore ext), which
 # this full-`NamedTuple` pullback would collide with in `Zygote.accum`.
-function field_cotangent(prob::SciMLBase.AbstractDEProblem, name, Δ)
-    return (; Zygote.nt_nothing(prob)..., name => Δ)
-end
-
-nonlinear_field_tangent(Δ) = Δ
-nonlinear_field_tangent(::Nothing) = ChainRulesCore.ZeroTangent()
-
-function nonlinear_field_tangent(Δ::NamedTuple)
-    return ChainRulesCore.Tangent{Any}(; map(nonlinear_field_tangent, Δ)...)
-end
-
-function nonlinear_field_tangent(Δ::Tuple)
-    return ChainRulesCore.Tangent{Any}(map(nonlinear_field_tangent, Δ)...)
-end
-
-function field_cotangent(sol::NonlinearSolution, name, Δ)
-    return ChainRulesCore.Tangent{typeof(sol)}(; name => nonlinear_field_tangent(Δ))
-end
-
 @adjoint function literal_getfield(
-        obj::Union{SciMLBase.AbstractDEProblem, NonlinearSolution}, ::Val{f}
+        prob::SciMLBase.AbstractDEProblem, ::Val{f}
     ) where {f}
-    val = getfield(obj, f)
-    function literal_getfield_pullback(Δ)
+    val = getfield(prob, f)
+    function problem_literal_getfield_pullback(Δ)
         Zygote.accum_param(__context__, val, Δ) === nothing && return (nothing, nothing)
-        name = f isa Integer ? fieldname(typeof(obj), f) : f
-        return (field_cotangent(obj, name, Δ), nothing)
+        name = f isa Integer ? fieldname(typeof(prob), f) : f
+        ((; Zygote.nt_nothing(prob)..., name => Δ), nothing)
     end
-    return val, literal_getfield_pullback
+    val, problem_literal_getfield_pullback
+end
+
+function ZygoteRules._pullback(
+        cx::ZygoteRules.AContext, ::typeof(literal_getfield),
+        sol::NonlinearSolution, ::Val{f}
+    ) where {f}
+    val = getfield(sol, f)
+    name = f isa Integer ? fieldname(typeof(sol), f) : f
+    function field_pullback(Δ)
+        Zygote.accum_param(cx, val, Δ) === nothing && return nothing
+        # Preserve index thunks and references for Zygote's field-wise accumulation.
+        return (nothing, (; Zygote.nt_nothing(sol)..., name => Δ), nothing)
+    end
+    return val, field_pullback
 end
 
 @adjoint function SciMLBase.remake(prob::ODEFunction; kw...)
@@ -273,18 +268,50 @@ end
     VA[sym, :], ODESolution_getindex_colon_pullback
 end
 
-# Array operations yield state cotangents. A field cotangent can also carry
-# gradients for the residual and other fields of the solution.
-function Base.:+(
-        Δ::ChainRulesCore.Tangent{S}, Δu::Union{AbstractArray, Number}
-    ) where {S <: NonlinearSolution}
-    if Δu isa S
-        return invoke(+, Tuple{S, ChainRulesCore.StructuralTangent{S}}, Δu, Δ)
-    end
-    return Δ + ChainRulesCore.Tangent{S}(; u = Δu)
+# Keep the state cotangent array-compatible until it meets a field cotangent.
+struct NonlinearStateCotangent{T, N, A} <: AbstractArray{T, N}
+    u::A
 end
 
-Base.:+(Δu::Union{AbstractArray, Number}, Δ::ChainRulesCore.Tangent{<:NonlinearSolution}) = Δ + Δu
+NonlinearStateCotangent(u::AbstractArray{T, N}) where {T, N} =
+    NonlinearStateCotangent{T, N, typeof(u)}(u)
+NonlinearStateCotangent(u::Number) = NonlinearStateCotangent{typeof(u), 0, typeof(u)}(u)
+Base.size(dx::NonlinearStateCotangent) = size(dx.u)
+Base.axes(dx::NonlinearStateCotangent) = axes(dx.u)
+Base.getindex(dx::NonlinearStateCotangent, i...) = getindex(dx.u, i...)
+
+function (project::ChainRulesCore.ProjectTo{AbstractArray})(dx::NonlinearStateCotangent)
+    return project(dx.u)
+end
+
+function Zygote.accum(dx::NonlinearStateCotangent, dy::NamedTuple)
+    return merge(dy, (u = Zygote.accum(dx.u, get(dy, :u, nothing)),))
+end
+Zygote.accum(dx::NamedTuple, dy::NonlinearStateCotangent) = Zygote.accum(dy, dx)
+
+Zygote.accum(dx::NonlinearStateCotangent, dy::AbstractArray) =
+    NonlinearStateCotangent(Zygote.accum(dx.u, dy))
+Zygote.accum(dx::AbstractArray, dy::NonlinearStateCotangent) = Zygote.accum(dy, dx)
+Zygote.accum(dx::NonlinearStateCotangent, dy::NonlinearStateCotangent) =
+    NonlinearStateCotangent(Zygote.accum(dx.u, dy.u))
+
+nonlinear_state_cotangent(sol, du) = du
+nonlinear_state_cotangent(::NonlinearSolution, du::Union{Number, AbstractArray}) =
+    NonlinearStateCotangent(du)
+
+@adjoint function Base.sum(sol::NonlinearSolution; dims = :)
+    value, back = Zygote.pullback(u -> sum(u; dims), __context__, state_values(sol))
+    return value, Δ -> (nonlinear_state_cotangent(sol, only(back(Δ))),)
+end
+
+@adjoint function Base.sum(f, sol::NonlinearSolution; dims = :)
+    value, back = Zygote.pullback((f, u) -> sum(f, u; dims), __context__, f, state_values(sol))
+    function sum_pullback(Δ)
+        df, du = back(Δ)
+        return df, nonlinear_state_cotangent(sol, du)
+    end
+    return value, sum_pullback
+end
 
 function scatter_nonlinear_state_cotangent(VA, i, Δ)
     u = state_values(VA)
@@ -310,9 +337,9 @@ end
         elseif i === nothing
             throw(error("Zygote AD of purely-symbolic slicing for observed quantities is not yet supported. Work around this by using `A[sym,i]` to access each element sequentially in the function being differentiated."))
         elseif i isa Int && VA.u isa Number
-            (Δ, nothing)
+            (nonlinear_state_cotangent(VA, Δ), nothing)
         else
-            (scatter_nonlinear_state_cotangent(VA, i, Δ), nothing)
+            (nonlinear_state_cotangent(VA, scatter_nonlinear_state_cotangent(VA, i, Δ)), nothing)
         end
     end
     VA[sym], NonlinearSolution_getindex_pullback
@@ -347,6 +374,36 @@ end
     end
 
     SDEProblem{uType, tType, isinplace, P, NP, F, G, K, ND}(u, args...), SDEProblemAdjoint
+end
+
+function ZygoteRules._pullback(
+        cx::ZygoteRules.AContext,
+        S::Type{NonlinearSolution{T, N, U, R, P, A, O, B, ST, Tr, RC}},
+        args::Vararg{Any, 10}
+    ) where {T, N, U, R, P, A, O, B, ST, Tr, RC}
+    fields = map(fieldtypes(S), args) do F, arg
+        arg isa F && return (arg, identity)
+        value, back = Zygote.pullback(Base.Fix1(convert, F), cx, arg)
+        return (value, only ∘ back)
+    end
+    sol, back = ChainRulesCore.rrule(S, map(first, fields)...)
+    function solution_pullback(Δ)
+        Δ === nothing && return nothing
+        Δ = ChainRulesCore.unthunk(Δ)
+        # Leave nested references intact so their constructors can read the shared cotangent.
+        cotangent = if Δ isa NamedTuple
+            ChainRulesCore.Tangent{S}(; Δ...)
+        elseif Δ isa NonlinearStateCotangent
+            Δ.u
+        else
+            Δ
+        end
+        tangents = map(map(last, fields), Base.tail(back(cotangent))) do convert_back, dfield
+            return convert_back(dfield isa ChainRulesCore.AbstractZero ? nothing : dfield)
+        end
+        return (nothing, tangents...)
+    end
+    return sol, solution_pullback
 end
 
 @adjoint function NonlinearSolution{T, N, uType, R, P, A, O, uType2}(
