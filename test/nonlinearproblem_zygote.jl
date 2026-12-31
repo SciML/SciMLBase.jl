@@ -48,4 +48,6 @@ end
     @test keys(dprob) == fieldnames(ODEProblem)
     @test dprob.u0 == prob.p
     @test dprob.p == prob.u0
+    # `Core.getfield` with a literal index reaches the adjoint as an integer
+    @test Zygote.gradient(prob -> sum(Core.getfield(prob, 2)), prob)[1].u0 == ones(2)
 end

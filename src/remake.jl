@@ -1849,6 +1849,73 @@ function fill_p(prob, p; defs = nothing, use_defaults = false)
     )
 end
 
+is_symbolic_value(val) = symbolic_type(val) !== NotSymbolic()
+
+# The default that replaces the current value of `sym`, or `nothing`.
+function default_value(defs, sym, use_defaults)
+    defs === nothing && return nothing
+    defval = varmap_get(defs, sym)
+    defval === nothing && return nothing
+    return is_symbolic_value(defval) || use_defaults ? defval : nothing
+end
+
+# An index provider can give an array symbol one index of its own type. Such an array is a single
+# entry of `idx_to_vsym`, which has no indices for the elements. Replace the entries of `varmap`
+# that set elements of such an array by one entry with the value of the whole array. The other
+# elements take the value that `varmap` gives to the array, or else the one that `fill_vars` uses
+# for an array without an entry. The value of an element must not be an expression,
+# and the key of an element must be an expression of the array symbol, such as `a[1]`.
+#
+# Return `varmap` itself if it has no such entries.
+function set_array_elements(
+        prob, varmap, idx_to_vsym; defs, use_defaults, index_function, value_function
+    )
+    # the keys and values of the elements, by index
+    elements = anydict()
+    for (k, v) in varmap
+        v === nothing && continue
+        idx = index_function(prob, k)
+        (idx === nothing || idx isa AbstractArray || haskey(idx_to_vsym, idx)) && continue
+        # Expressions inside an array are not evaluated later. This gives the value of a
+        # symbolic constant, for example if `[a[1] => 4.0, b => 2c]` has promoted the 4.0.
+        is_symbolic_value(v) && (v = symbolic_evaluate(v, anydict()))
+        is_symbolic_value(v) &&
+            throw(ArgumentError("cannot set the array element `$k` to the expression `$v`; give a value"))
+        elements[idx] = (k, v)
+    end
+    isempty(elements) && return varmap
+
+    varmap = copy(varmap)
+    for (array_idx, sym) in idx_to_vsym
+        symbolic_type(sym) == ArraySymbolic() || continue
+        idxs = map(element -> index_function(prob, element), collect(sym))
+        any(idx -> haskey(elements, idx), idxs) || continue
+        array = default_value(defs, sym, use_defaults)
+        array === nothing && (array = value_function(prob, array_idx))
+        for (k, v) in collect(varmap)
+            v !== nothing && isequal(index_function(prob, k), array_idx) || continue
+            array = v
+            delete!(varmap, k)
+        end
+        if !(array isa AbstractArray && axes(array) == axes(idxs))
+            throw(ArgumentError("cannot set elements of `$sym` together with `$sym => $array`; give an array with the axes $(axes(idxs))"))
+        end
+        values = [haskey(elements, idx) ? last(elements[idx]) : x for (idx, x) in zip(idxs, array)]
+        # keep one element type, for example if an integer replaces a `Float64`
+        values = convert(AbstractArray{mapreduce(typeof, promote_type, values)}, values)
+        for idx in idxs
+            haskey(elements, idx) || continue
+            k, _ = elements[idx]
+            # Expressions of `k` see the new value only if it follows from the array.
+            is_symbolic_value(symbolic_evaluate(k, anydict(sym => values))) &&
+                throw(ArgumentError("cannot set `$k` as an element of `$sym`; set the whole array"))
+            delete!(varmap, k)
+        end
+        varmap[sym] = values
+    end
+    return varmap
+end
+
 function fill_vars(
         prob, varmap; defs = nothing, use_defaults = false, allsyms, index_function,
         value_function
@@ -1870,6 +1937,9 @@ function fill_vars(
     end
     allsyms = scalar_syms
     idx_to_vsym = anydict(index_function(prob, sym) => sym for sym in allsyms)
+    varmap = set_array_elements(
+        prob, varmap, idx_to_vsym; defs, use_defaults, index_function, value_function
+    )
     sym_to_idx = anydict()
     idx_to_sym = anydict()
     idx_to_val = anydict()
@@ -1904,9 +1974,7 @@ function fill_vars(
         idx = index_function(prob, sym)
         haskey(idx_to_val, idx) && continue
         aliased && (idx_to_val[idx] = nothing)
-        newvals[sym] = if defs !== nothing &&
-                (defval = varmap_get(defs, sym)) !== nothing &&
-                (symbolic_type(defval) != NotSymbolic() || use_defaults)
+        newvals[sym] = if (defval = default_value(defs, sym, use_defaults)) !== nothing
             defval
         elseif idx === nothing
             getsym(prob, sym)(prob)

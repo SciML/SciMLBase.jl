@@ -19,7 +19,12 @@ supporting solver recover a concrete parameter type without dynamic dispatch, bu
 solver-specific restrictions on symbolic indexing and parameter differentiation.
 
 The wrapped object is available through the `params` field. Other properties and
-collection operations are forwarded to it.
+collection operations are forwarded to it. `SymbolicIndexingInterface.with_concrete_parameters(f, params::DespecializedParameters, args...)`
+crosses the dynamic function barrier once and forwards to
+`SymbolicIndexingInterface.with_concrete_parameters(f, unwrap_parameters(params), args...)`,
+so wrapped parameter containers such as `ModelingToolkitBase.MTKParameters` keep both
+concrete parameter specialization and custom `with_concrete_parameters` hooks during
+observed evaluation.
 
 # Fields
 
@@ -110,7 +115,10 @@ SymbolicIndexingInterface.parameter_values(params::DespecializedParameters) = pa
 function SymbolicIndexingInterface.with_concrete_parameters(
         f, params::DespecializedParameters, args...
     )
-    return _invoke_with_despecialized_parameters(f, getfield(params, :params), args...)
+    return _invoke_with_despecialized_parameters(
+        SymbolicIndexingInterface.with_concrete_parameters,
+        f, getfield(params, :params), args...
+    )
 end
 function SymbolicIndexingInterface.parameter_values(
         params::DespecializedParameters, idx, args...
