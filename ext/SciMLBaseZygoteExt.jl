@@ -278,6 +278,9 @@ end
 function Base.:+(
         Δ::ChainRulesCore.Tangent{S}, Δu::Union{AbstractArray, Number}
     ) where {S <: NonlinearSolution}
+    if Δu isa S
+        return invoke(+, Tuple{S, ChainRulesCore.StructuralTangent{S}}, Δu, Δ)
+    end
     return Δ + ChainRulesCore.Tangent{S}(; u = Δu)
 end
 

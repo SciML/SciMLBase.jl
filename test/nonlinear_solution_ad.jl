@@ -137,5 +137,10 @@ using Zygote: gradient
         )
         @test all(entry -> entry isa NoTangent, back(NoTangent()))
         @test back(sol) == (NoTangent(), u, ntuple(_ -> NoTangent(), 9)...)
+
+        state_tangent = Tangent{typeof(sol)}(; u = du)
+        for perturbed in (sol + state_tangent, state_tangent + sol)
+            @test perturbed isa typeof(sol) && perturbed.u == u + du
+        end
     end
 end
