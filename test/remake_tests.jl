@@ -470,6 +470,16 @@ SymbolicIndexingInterface.parameter_symbols(sys::RemakeArraySystem) = sys.parame
     end
 end
 
+@testset "element symbol that is independent of its array" begin
+    # An expression of `:a1` would not see a new value that is set through the array.
+    a = RemakeArraySymbol([:a1, :a2])
+    cache = SymbolCache([:x], Dict{Any, Any}(a => 1, :a1 => 3, :a2 => 4, :c => 2), :t)
+    sys = RemakeArraySystem(cache, [:x], [a, :c])
+    prob = ODEProblem(ODEFunction((u, p, t) -> u; sys), [1.0], (0.0, 1.0), Any[[1.0, 2.0], 3.0, 1.0, 2.0])
+    @test_throws ArgumentError remake(prob; p = [:a1 => 4.0])
+    @test_throws ArgumentError remake(prob; p = [:a1 => 4.0, :c => :a1])
+end
+
 @testset "value of `nothing` is ignored" begin
     sys = SymbolCache(
         Dict(:x => 1, :y => 2), Dict(:a => 1, :b => 2),
