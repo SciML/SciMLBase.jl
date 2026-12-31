@@ -436,4 +436,22 @@ function ChainRulesCore.rrule(
     return sol, NonlinearSolutionAdjoint
 end
 
+function ChainRulesCore.rrule(
+        config::ChainRulesCore.RuleConfig{>:ChainRulesCore.HasReverseMode},
+        S::Type{SciMLBase.NonlinearSolution{T, N, U, R, P, A, O, B, ST, Tr, RC}},
+        args::Vararg{Any, 10}
+    ) where {T, N, U, R, P, A, O, B, ST, Tr, RC}
+    rule = ChainRulesCore.rrule(S, args...)
+    rule === nothing || return rule
+
+    # Differentiate conversions before the typed cotangent reaches the constructor rule.
+    function construct_converted(args...)
+        converted = map(fieldtypes(S), args) do F, arg
+            return arg isa F ? arg : convert(F, arg)
+        end
+        return S(converted...)
+    end
+    return rrule_via_ad(config, construct_converted, args...)
+end
+
 end

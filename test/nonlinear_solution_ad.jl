@@ -61,6 +61,37 @@ using Zygote: gradient
         ) == ([1.0, 0.0], [0.0, -3.0])
     end
 
+    @testset "Combined indexing and whole-solution reductions" begin
+        @test (
+            gradient(u, resid) do u, resid
+                sol = solution(u, resid, prob)
+                sol[:x] + sum(sol)
+            end
+        ) == ([2.0, 1.0], nothing)
+        @test (
+            gradient(u, resid) do u, resid
+                sol = solution(u, resid, prob)
+                sum(abs2, sol) + sol[2]
+            end
+        ) == ([3.0, 5.0], nothing)
+        @test (
+            gradient(u, resid) do u, resid
+                sol = solution(u, resid, prob)
+                sol[1] + sum(sol[:])
+            end
+        ) == ([2.0, 1.0], nothing)
+        @test (
+            gradient(u, resid) do u, resid
+                sol = solution(u, resid, prob)
+                sol[:x] + sol.resid[2] + sum(sol)
+            end
+        ) == ([2.0, 1.0], [0.0, 1.0])
+
+        sol = solution(u, resid, prob)
+        @test gradient(sum, sol) == ([1.0, 1.0],)
+        @test gradient(sol -> sol[:x] + sum(sol), sol) == ([2.0, 1.0],)
+    end
+
     @testset "Endpoint field conversion" begin
         left, right = 0.0im, 3.0
         sol = SciMLBase.build_solution(prob, nothing, u, resid; left, right)

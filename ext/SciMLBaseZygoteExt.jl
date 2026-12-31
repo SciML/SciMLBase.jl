@@ -27,16 +27,24 @@ import SciMLStructures
 # existing behavior — its nested-AD path already produces partial-`NamedTuple`
 # problem cotangents (the `getproperty` rrule in the ChainRulesCore ext), which
 # this full-`NamedTuple` pullback would collide with in `Zygote.accum`.
+function field_cotangent(prob::SciMLBase.AbstractDEProblem, name, Δ)
+    return (; Zygote.nt_nothing(prob)..., name => Δ)
+end
+
+function field_cotangent(sol::NonlinearSolution, name, Δ)
+    return ChainRulesCore.Tangent{typeof(sol)}(; name => Δ)
+end
+
 @adjoint function literal_getfield(
-        prob::SciMLBase.AbstractDEProblem, ::Val{f}
+        obj::Union{SciMLBase.AbstractDEProblem, NonlinearSolution}, ::Val{f}
     ) where {f}
-    val = getfield(prob, f)
-    function problem_literal_getfield_pullback(Δ)
+    val = getfield(obj, f)
+    function literal_getfield_pullback(Δ)
         Zygote.accum_param(__context__, val, Δ) === nothing && return (nothing, nothing)
-        name = f isa Integer ? fieldname(typeof(prob), f) : f
-        ((; Zygote.nt_nothing(prob)..., name => Δ), nothing)
+        name = f isa Integer ? fieldname(typeof(obj), f) : f
+        return (field_cotangent(obj, name, Δ), nothing)
     end
-    val, problem_literal_getfield_pullback
+    return val, literal_getfield_pullback
 end
 
 @adjoint function SciMLBase.remake(prob::ODEFunction; kw...)
@@ -254,12 +262,15 @@ end
     VA[sym, :], ODESolution_getindex_colon_pullback
 end
 
-# Field access on `NonlinearSolution` produces a full-width `NamedTuple` cotangent.
-# Returning a bare state array from indexing makes `Zygote.accum` fail when the
-# same solution is also read through a field such as `sol.resid`.
-function nonlinear_solution_index_cotangent(VA, Δu)
-    return (; Zygote.nt_nothing(VA)..., u = Δu)
+# Array operations yield state cotangents. A field cotangent can also carry
+# gradients for the residual and other fields of the solution.
+function Base.:+(
+        Δ::ChainRulesCore.Tangent{S}, Δu::Union{AbstractArray, Number}
+    ) where {S <: NonlinearSolution}
+    return Δ + ChainRulesCore.Tangent{S}(; u = Δu)
 end
+
+Base.:+(Δu::Union{AbstractArray, Number}, Δ::ChainRulesCore.Tangent{<:NonlinearSolution}) = Δ + Δu
 
 function scatter_nonlinear_state_cotangent(VA, i, Δ)
     u = state_values(VA)
@@ -285,9 +296,9 @@ end
         elseif i === nothing
             throw(error("Zygote AD of purely-symbolic slicing for observed quantities is not yet supported. Work around this by using `A[sym,i]` to access each element sequentially in the function being differentiated."))
         elseif i isa Int && VA.u isa Number
-            (nonlinear_solution_index_cotangent(VA, Δ), nothing)
+            (Δ, nothing)
         else
-            (nonlinear_solution_index_cotangent(VA, scatter_nonlinear_state_cotangent(VA, i, Δ)), nothing)
+            (scatter_nonlinear_state_cotangent(VA, i, Δ), nothing)
         end
     end
     VA[sym], NonlinearSolution_getindex_pullback
