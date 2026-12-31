@@ -31,8 +31,19 @@ function field_cotangent(prob::SciMLBase.AbstractDEProblem, name, Δ)
     return (; Zygote.nt_nothing(prob)..., name => Δ)
 end
 
+nonlinear_field_tangent(Δ) = Δ
+nonlinear_field_tangent(::Nothing) = ChainRulesCore.ZeroTangent()
+
+function nonlinear_field_tangent(Δ::NamedTuple)
+    return ChainRulesCore.Tangent{Any}(; map(nonlinear_field_tangent, Δ)...)
+end
+
+function nonlinear_field_tangent(Δ::Tuple)
+    return ChainRulesCore.Tangent{Any}(map(nonlinear_field_tangent, Δ)...)
+end
+
 function field_cotangent(sol::NonlinearSolution, name, Δ)
-    return ChainRulesCore.Tangent{typeof(sol)}(; name => Δ)
+    return ChainRulesCore.Tangent{typeof(sol)}(; name => nonlinear_field_tangent(Δ))
 end
 
 @adjoint function literal_getfield(

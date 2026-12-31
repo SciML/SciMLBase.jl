@@ -87,9 +87,18 @@ using Zygote: gradient
             end
         ) == ([2.0, 1.0], [0.0, 1.0])
 
-        sol = solution(u, resid, prob)
-        @test gradient(sum, sol) == ([1.0, 1.0],)
-        @test gradient(sol -> sol[:x] + sum(sol), sol) == ([2.0, 1.0],)
+        built = solution(u, resid, prob)
+        @test gradient(sum, built) == ([1.0, 1.0],)
+        @test gradient(sol -> sol[:x] + sum(sol), built) == ([2.0, 1.0],)
+    end
+
+    @testset "Repeated reads of a nested solution field" begin
+        @test only(
+            gradient(prob.p) do p
+                sol = solution(u, resid, NonlinearProblem(f, u, p))
+                sol.prob.p[1] + sol.prob.p[2]
+            end
+        ) == [1.0, 1.0]
     end
 
     @testset "Endpoint field conversion" begin
