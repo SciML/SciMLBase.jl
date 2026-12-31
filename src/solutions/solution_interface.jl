@@ -146,6 +146,7 @@ end
 Base.IndexStyle(::Type{<:SavedStateView}) = IndexLinear()
 Base.size(u::SavedStateView) = u.dims
 Base.getindex(u::SavedStateView, i::Int) = u.values[saved_position(u.provider, i)]
+SymbolicIndexingInterface.symbolic_container(u::SavedStateView) = symbolic_container(u.provider)
 
 function observed_state(provider, values)
     original = state_values(provider.sol.prob)
