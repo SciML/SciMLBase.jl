@@ -9,6 +9,17 @@ Base.getindex(A::AbstractTimeseriesSolution, I::AbstractArray{Int}) = solution_s
 Base.setindex!(A::AbstractNoTimeSolution, v, i::Int) = (A.u[i] = v)
 Base.setindex!(A::AbstractNoTimeSolution, v, I::Vararg{Int, N}) where {N} = (A.u[I] = v)
 Base.size(A::AbstractNoTimeSolution) = size(A.u)
+
+# `sol[sym, end]` lowers `end` to `lastindex(sol, 2)`, and the second index of a
+# symbolic query is always a time index. A scalar `save_idxs` stores one scalar
+# per time point, which makes the solution rank one, so dimension 2 does not
+# exist and the `AbstractArray` fallback reports 1 -- silently turning `end`
+# into the first saved time point. Report the last time index there instead.
+# The stored shape of `sol.u` is unchanged.
+function Base.lastindex(A::AbstractTimeseriesSolution, d::Int)
+    return d == 2 && ndims(A) == 1 ? lastindex(A.t) : last(axes(A, d))
+end
+
 Base.:*(A::AbstractMatrix, sol::AbstractNoTimeSolution) = A * sol.u
 
 # Disambiguators for `*(A, sol::AbstractNoTimeSolution)` against LinearAlgebra's
