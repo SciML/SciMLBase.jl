@@ -248,8 +248,14 @@ end
 @inline function exceeds_checkinit_abstol(resid, abstol, integrator, t)
     host = _checkinit_host_copy(resid)
     if isdefined(integrator.opts, :internalnorm)
-        weighted = host === resid ? resid ./ abstol :
-            ArrayInterface.restructure(resid, host ./ _checkinit_host_copy(abstol))
+        if host === resid
+            weighted = resid ./ abstol
+        else
+            weighted = host ./ _checkinit_host_copy(abstol)
+            if weighted isa AbstractArray
+                weighted = ArrayInterface.restructure(resid, weighted)
+            end
+        end
         return integrator.opts.internalnorm(weighted, t) > 1
     end
     return norm(host ./ _checkinit_host_copy(abstol)) > 1

@@ -26,12 +26,12 @@ struct CheckIntegrator <: SciMLBase.DEIntegrator{Nothing, false, Vector{Float64}
     opts::NamedTuple{()}
 end
 
-struct CheckIntegratorNorm{O} <: SciMLBase.DEIntegrator{Nothing, false, AbstractVector{Float64}, Float64}
-    u::AbstractVector{Float64}
+struct CheckIntegratorNorm{U, D, O} <: SciMLBase.DEIntegrator{Nothing, false, U, Float64}
+    u::U
     p::Nothing
     t::Float64
     opts::O
-    du::AbstractVector{Float64}
+    du::D
 end
 
 # A bulk-transfer-only backend: `Array(x)` (memcpy) reads the values, while
@@ -171,6 +171,38 @@ end
     @test_throws SciMLBase.CheckInitFailureError check_dae(
         jl([2.0, 0.0]); abstol = jl([1.0, 1.0])
     )
+end
+
+@testset "CheckInit with rank-zero device tolerances" begin
+    u0 = jl(fill(0.25))
+    du0 = jl(fill(0.0))
+    calls = Union{Float64, typeof(u0)}[]
+    function record_norm(x::Float64, t)
+        push!(calls, x)
+        return abs(x)
+    end
+    function record_norm(x::JLArrays.JLArray{Float64, 0}, t)
+        push!(calls, x)
+        return norm(Array(x))
+    end
+    integrator = CheckIntegratorNorm(u0, nothing, 0.0, (internalnorm = record_norm,), du0)
+    f = DAEFunction{false}((du, u, p, t) -> u)
+    prob = DAEProblem(f, du0, u0, (0.0, 1.0))
+    function check(abstol)
+        return SciMLBase.get_initial_values(
+            prob, integrator, f, SciMLBase.CheckInit(), Val(false); abstol = abstol
+        )
+    end
+    @test check(jl(fill(1.0))) === (u0, nothing, true)
+    @test Tuple(calls) === (0.25,)
+
+    empty!(calls)
+    @test_throws SciMLBase.CheckInitFailureError check(jl(fill(0.125)))
+    @test Tuple(calls) === (2.0, u0)
+
+    empty!(calls)
+    @test check(1.0) === (u0, nothing, true)
+    @test Tuple(calls) === (u0,)
 end
 
 @testset "CheckInit keeps Tracker residuals differentiable" begin
