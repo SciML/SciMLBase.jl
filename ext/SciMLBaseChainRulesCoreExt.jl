@@ -294,6 +294,10 @@ function _solution_cotangent(VA, dsol)
         dprob = _problem_cotangent(VA.prob, dp, du0)
         return ChainRulesCore.Tangent{typeof(VA)}(; u = du, prob = dprob)
     end
+    return _state_only_cotangent(VA, du)
+end
+
+function _state_only_cotangent(VA, du)
     dp = _unwrap_param_cotangent(zero_tangent(parameter_values(VA.prob)), VA.prob.p)
     du0 = zero_tangent(VA.prob.u0)
     # These are tangents, not primal problem replacements. Set them
@@ -308,6 +312,27 @@ function _solution_cotangent(VA, dsol)
     )
 end
 
+# The same split as in `RecursiveArrayTools`' `getindex`: every other selector
+# reads the stored sample, not the state reconstructed by `getsym`.
+function _is_symbolic_selector(sym)
+    return symbolic_type(sym) !== NotSymbolic() ||
+        symbolic_type(eltype(sym)) !== NotSymbolic() ||
+        (sym isa Union{Tuple, AbstractArray} && any(x -> symbolic_type(x) !== NotSymbolic(), sym))
+end
+
+function _storage_getindex_pullback(config, VA, sym, j)
+    return function ODESolution_storage_getindex_pullback(Δ)
+        saved = VA.u[j]
+        dsaved = if saved isa Number
+            sum(ChainRulesCore.unthunk(Δ))
+        else
+            ChainRulesCore.unthunk(rrule_via_ad(config, getindex, saved, sym)[2](Δ)[2])
+        end
+        du = map(k -> k == j ? zero(VA.u[k]) + dsaved : zero(VA.u[k]), eachindex(VA.u))
+        return (NoTangent(), _state_only_cotangent(VA, du), NoTangent(), NoTangent())
+    end
+end
+
 function ChainRulesCore.rrule(
         config::ChainRulesCore.RuleConfig{
             >:ChainRulesCore.HasReverseMode,
@@ -317,6 +342,8 @@ function ChainRulesCore.rrule(
         sym,
         j::Integer
     )
+    _is_symbolic_selector(sym) ||
+        return VA[sym, j], _storage_getindex_pullback(config, VA, sym, j)
     getter = SymbolicIndexingInterface.getsym(VA, sym)
     y, back = rrule_via_ad(config, getter, VA, j)
     function ODESolution_getindex_pullback(Δ)

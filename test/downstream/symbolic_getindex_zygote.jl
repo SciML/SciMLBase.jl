@@ -5,7 +5,7 @@ using SciMLSensitivity: InterpolatingAdjoint, ReverseDiffVJP
 using StochasticDiffEq: SOSRI
 using ChainRulesCore: ChainRulesCore
 using Zygote: Zygote
-using RecursiveArrayTools: DiffEqArray
+using RecursiveArrayTools: ArrayPartition, DiffEqArray
 
 @testset "Nonlinear solution observed quantity gradients" begin
     @variables x w
@@ -979,4 +979,66 @@ delay_observed(sym, u, h, p, t) = u[1] + 6.0
     @test zg_vector.val == 9.0
     @test zg_vector.grad[1].u == [[0.0, 0.0], [1.0, 1.0]]
     @test_throws ErrorException Zygote.withgradient(s -> s[:unknown, 2], aggregate)
+end
+
+@testset "Numeric selectors differentiate saved storage order" begin
+    fn = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = _SlotZygoteSys())
+    prob = ODEProblem(fn, [2.0, 9.0], (0.0, 1.0), [7.0])
+
+    _, ss_y = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [:y])
+    sol_y = SciMLBase.build_solution(prob, nothing, [0.0, 1.0], [[9.0], [5.0]]; saved_subsystem = ss_y)
+    zg = Zygote.withgradient(s -> s[1, 2], sol_y)
+    @test zg.val == sol_y[1, 2] == 5.0
+    @test zg.grad[1].u == [[0.0], [1.0]]
+    @test zg.grad[1].prob.p == [0.0]
+    @test zg.grad[1].prob.u0 == [0.0, 0.0]
+    @test_throws BoundsError sol_y[2, 2]
+    @test_throws BoundsError Zygote.withgradient(s -> s[2, 2], sol_y)
+    @test_throws BoundsError ChainRulesCore.rrule(Zygote.ZygoteRuleConfig(), getindex, sol_y, 2, 2)
+
+    ss_r = SciMLBase.SavedSubsystem(prob, prob.p, [2, 1])
+    sol_r = SciMLBase.build_solution(
+        prob, nothing, [0.0, 1.0], [[9.0, 2.0], [4.0, 5.0]]; saved_subsystem = ss_r
+    )
+    for (i, val, du) in ((1, 4.0, [1.0, 0.0]), (2, 5.0, [0.0, 1.0]))
+        zg = Zygote.withgradient(s -> s[i, 2], sol_r)
+        @test zg.val == sol_r[i, 2] == val
+        @test zg.grad[1].u == [[0.0, 0.0], du]
+    end
+    for (sel, du) in (
+            (1:2, [1.0, 2.0]), ([2, 1], [2.0, 1.0]), ([1, 1], [3.0, 0.0]),
+            ([false, true], [0.0, 1.0]), (1:0, [0.0, 0.0]),
+        )
+        loss = s -> (v = s[sel, 2]; sum(v .* (1.0:length(v))))
+        zg = Zygote.withgradient(loss, sol_r)
+        @test zg.val == loss(sol_r)
+        @test zg.grad[1].u == [[0.0, 0.0], du]
+        @test zg.grad[1].prob.u0 == [0.0, 0.0]
+    end
+    # Zygote has its own `sol[:, j]` adjoint, so the ChainRules rule is called directly
+    y, back = ChainRulesCore.rrule(Zygote.ZygoteRuleConfig(), getindex, sol_r, :, 2)
+    @test y == [4.0, 5.0]
+    @test back([1.0, 2.0])[2].u == [[0.0, 0.0], [1.0, 2.0]]
+
+    # Selectors that direct indexing rejects are rejected by the rule too
+    for sel in ((1, 2), CartesianIndex(1))
+        @test_throws MethodError sol_r[sel, 2]
+        @test_throws MethodError Zygote.withgradient(s -> s[sel, 2], sol_r)
+    end
+
+    scalar = SciMLBase.build_solution(
+        ODEProblem((u, p, t) -> 0.0, 1.0, (0.0, 1.0)), nothing, [0.0, 1.0], [2.0, 5.0]
+    )
+    zg = Zygote.withgradient(s -> s[1, 2], scalar)
+    @test zg.val == 5.0
+    @test zg.grad[1].u == [0.0, 1.0]
+
+    partitioned = ArrayPartition([1.0], [2.0])
+    sol_ap = SciMLBase.build_solution(
+        ODEProblem((u, p, t) -> zero(u), partitioned, (0.0, 1.0)), nothing, [0.0, 1.0],
+        [partitioned, 2 .* partitioned]
+    )
+    zg = Zygote.withgradient(s -> s[2, 2], sol_ap)
+    @test zg.val == 4.0
+    @test zg.grad[1].u == [[0.0, 0.0], [0.0, 1.0]]
 end
