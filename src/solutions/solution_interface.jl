@@ -144,13 +144,11 @@ or other states without a saved index. Combine this with
 `SymbolicIndexingInterface.symbolic_container(u)` to distinguish saved samples
 that share the same time and state.
 
-!!! warning "Reverse-mode AD limitation"
-    Callbacks that depend on `saved_slot(u)` or
-    `SymbolicIndexingInterface.symbolic_container(u)` are supported for primal
-    evaluation and `ForwardDiff`. Existing `ODESolution` reverse-mode rules
-    (`ChainRulesCore`/`Zygote`) on `sol[sym, j]` currently differentiate the raw
-    saved state without the projected view or slot context, so they can produce
-    incorrect gradients for slot-dependent or originating-solution callbacks.
+!!! note "Reverse-mode AD"
+    The `ChainRulesCore`/`Zygote` rules for `sol[sym, j]` use the same projected
+    state, saved slot, and originating solution as primal indexing. Interpolated
+    states do not correspond to a saved sample, so `saved_slot` remains `nothing`
+    for them.
 """
 saved_slot(_) = nothing
 
@@ -325,6 +323,8 @@ end
 function SymbolicIndexingInterface.state_values(sol::AbstractTimeseriesSolution, i)
     ss = get_saved_subsystem(sol)
     ss === nothing && return sol.u[i]
+
+    ss.state_map isa AbstractDict || return sol.u[i]
 
     original = state_values(sol.prob)
     saved = sol.u[i]

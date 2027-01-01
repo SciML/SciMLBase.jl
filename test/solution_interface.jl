@@ -840,6 +840,19 @@ end
     @test sol_mix[:xd, [3, 2]] == [23.0, 23.0]
     @test getindex.(seen_mixed, 1) == [3, 2]
 
+    all_state_idxs, ss_all_saved = SciMLBase.get_save_idxs_and_saved_subsystem(prob_mix, [:x, :y, :d])
+    @test ss_all_saved === nothing
+    @test all_state_idxs == [1, 2]
+
+    full_state_idxs, ss_full_states = SciMLBase.get_save_idxs_and_saved_subsystem(prob_mix, [:x, :y])
+    @test full_state_idxs == [1, 2]
+    @test SciMLBase.get_saved_state_idxs(ss_full_states) == [1, 2]
+    sol_full_states = SciMLBase.build_solution(
+        prob_mix, nothing, [0.0, 1.0], [[1.0, 9.0], [3.0, 6.0]];
+        saved_subsystem = ss_full_states,
+    )
+    @test SymbolicIndexingInterface.state_values(sol_full_states, 2) == [3.0, 6.0]
+
     # Scalar saved state values exercise SavedSlotScalar getindex and slot forwarding
     us_scalar = [1.0, 3.0, 3.0, 5.0]
     ss_scalar = SciMLBase.SavedSubsystem(prob, prob.p, 1)
