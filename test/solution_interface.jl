@@ -649,3 +649,29 @@ end
     @test length(seen_sols) == 3
     @test all(s -> s === sol2, seen_sols)
 end
+
+@testset "scalar save_idxs keeps end on the time axis" begin
+    sc = SymbolCache([:x, :y], [], :t)
+    prob = ODEProblem(ODEFunction((u, p, t) -> -u; sys = sc), [1.0, 2.0], (0.0, 1.0))
+    ts = [0.0, 1.0, 2.0]
+    xs = [1.0, 2.0, 3.0]
+
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, 1)
+    sol = SciMLBase.build_solution(prob, nothing, ts, xs; saved_subsystem = ss)
+
+    @test ndims(sol) == 1
+    @test lastindex(sol, 2) == lastindex(sol.t)
+    @test lastindex(sol, 3) == 1
+    @test sol[:x, end] == 3.0
+    @test sol[:x, end] == sol[:x][end]
+    @test sol[:x, end] == sol[:x, lastindex(sol.t)]
+
+    # A vector save_idxs keeps rank two, where end already resolved correctly.
+    _, ssv = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [1])
+    solv = SciMLBase.build_solution(
+        prob, nothing, ts, [[x] for x in xs]; saved_subsystem = ssv
+    )
+    @test ndims(solv) == 2
+    @test lastindex(solv, 2) == lastindex(solv.t)
+    @test solv[:x, end] == 3.0
+end
