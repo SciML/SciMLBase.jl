@@ -154,9 +154,10 @@ saved_slot(_) = nothing
 
 # An observed function can depend on states that are not in its name.
 # Check the actual reads and never substitute u0 for an omitted state.
-struct SavedStateView{T, N, V, P, I <: Union{Nothing, Int}} <: AbstractArray{T, N}
+struct SavedStateView{T, N, V, P, S, I <: Union{Nothing, Int}} <: AbstractArray{T, N}
     values::V
     provider::P
+    sol::S
     dims::NTuple{N, Int}
     slot::I
 end
@@ -164,34 +165,37 @@ end
 Base.IndexStyle(::Type{<:SavedStateView}) = IndexLinear()
 Base.size(u::SavedStateView) = u.dims
 Base.getindex(u::SavedStateView, i::Int) = u.values[saved_position(u.provider, i)]
-SymbolicIndexingInterface.symbolic_container(u::SavedStateView) = symbolic_container(u.provider)
+SymbolicIndexingInterface.symbolic_container(u::SavedStateView) = u.sol
 saved_slot(u::SavedStateView) = u.slot
 
-struct SavedSlotState{T, N, V <: AbstractArray{T, N}} <: AbstractArray{T, N}
+struct SavedSlotValue{V, S}
     values::V
     slot::Int
+    sol::S
 end
 
-Base.IndexStyle(::Type{SavedSlotState{T, N, V}}) where {T, N, V} = Base.IndexStyle(V)
-Base.size(u::SavedSlotState) = size(u.values)
-Base.axes(u::SavedSlotState) = axes(u.values)
-Base.@propagate_inbounds Base.getindex(u::SavedSlotState, i::Int) = u.values[i]
-Base.@propagate_inbounds Base.getindex(u::SavedSlotState, I::Vararg{Int, N}) where {N} = u.values[I...]
+Base.@propagate_inbounds Base.getindex(u::SavedSlotValue, I...) = u.values[I...]
+Base.size(u::SavedSlotValue) = size(u.values)
+Base.axes(u::SavedSlotValue) = axes(u.values)
+Base.length(u::SavedSlotValue) = length(u.values)
+Base.ndims(u::SavedSlotValue) = ndims(u.values)
+Base.eltype(::Type{SavedSlotValue{V, S}}) where {V, S} = eltype(V)
+Base.eltype(u::SavedSlotValue) = eltype(u.values)
+Base.firstindex(u::SavedSlotValue) = firstindex(u.values)
+Base.lastindex(u::SavedSlotValue) = lastindex(u.values)
+Base.eachindex(u::SavedSlotValue) = eachindex(u.values)
+Base.iterate(u::SavedSlotValue, state...) = iterate(u.values, state...)
+Base.@propagate_inbounds Base.view(u::SavedSlotValue, I...) = view(u.values, I...)
 
-struct SavedSlotScalar{V}
-    values::V
-    slot::Int
-end
-
-Base.@propagate_inbounds Base.getindex(u::SavedSlotScalar, i...) = u.values[i...]
-
-@inline _wrap_saved_slot(values::AbstractArray, slot::Int) = SavedSlotState(values, slot)
-@inline _wrap_saved_slot(values, slot::Int) = SavedSlotScalar(values, slot)
-@inline _unwrap_saved_slot(u::Union{SavedSlotState, SavedSlotScalar}) = u.values
+@inline _wrap_saved_slot(values, slot::Int, sol) = SavedSlotValue(values, slot, sol)
+@inline _unwrap_saved_slot(u::SavedSlotValue) = u.values
 @inline _unwrap_saved_slot(u) = u
-@inline _saved_slot_index(u::Union{SavedSlotState, SavedSlotScalar}) = u.slot
+@inline _saved_slot_index(u::SavedSlotValue) = u.slot
 @inline _saved_slot_index(_) = nothing
+@inline _saved_slot_sol(u::SavedSlotValue, _) = u.sol
+@inline _saved_slot_sol(_, fallback) = fallback
 @inline _to_slot_index(_, i::Integer) = Int(i)
+@inline _to_slot_index(_, i::CartesianIndex{1}) = Int(only(Tuple(i)))
 @inline _to_slot_index(u, i::CartesianIndex) = LinearIndices(u)[i]
 
 struct SavedObservationProvider{S <: AbstractTimeseriesSolution}
@@ -215,16 +219,18 @@ SymbolicIndexingInterface.get_parameter_timeseries_collection(p::SavedObservatio
     get_parameter_timeseries_collection(p.sol)
 
 function SymbolicIndexingInterface.state_values(p::SavedObservationProvider)
-    return map(eachindex(p.sol.u)) do i
-        _wrap_saved_slot(state_values(p.sol, i), _to_slot_index(p.sol.u, i))
+    vals = state_values(p.sol)
+    return map(eachindex(vals)) do i
+        _wrap_saved_slot(vals[i], _to_slot_index(vals, i), p.sol)
     end
 end
 function SymbolicIndexingInterface.state_values(p::SavedObservationProvider, i::Integer)
-    return _wrap_saved_slot(state_values(p.sol, i), Int(i))
+    return _wrap_saved_slot(state_values(p.sol, i), Int(i), p.sol)
 end
 function SymbolicIndexingInterface.state_values(p::SavedObservationProvider, i::CartesianIndex)
-    slot = _to_slot_index(p.sol.u, i)
-    return _wrap_saved_slot(state_values(p.sol, slot), slot)
+    slot = i isa CartesianIndex{1} ? Int(only(Tuple(i))) :
+        _to_slot_index(hasfield(typeof(p.sol), :u) ? p.sol.u : state_values(p.sol), i)
+    return _wrap_saved_slot(state_values(p.sol, i), slot, p.sol)
 end
 SymbolicIndexingInterface.state_values(p::SavedObservationProvider, ::Colon) = state_values(p)
 
@@ -257,6 +263,7 @@ end
 function observed_state(provider, raw_values)
     values = _unwrap_saved_slot(raw_values)
     slot = _saved_slot_index(raw_values)
+    sol = _saved_slot_sol(raw_values, symbolic_container(provider))
     original = state_values(provider.sol.prob)
     original === nothing && return nothing
     if length(provider.positions) == length(original)
@@ -267,9 +274,38 @@ function observed_state(provider, raw_values)
         end
         return map(i -> values[provider.positions[i]], LinearIndices(original))
     end
-    return SavedStateView{eltype(values), ndims(original), typeof(values), typeof(provider), typeof(slot)}(
-        values, provider, size(original), slot
+    return SavedStateView{
+        eltype(values), ndims(original), typeof(values), typeof(provider), typeof(sol), typeof(slot),
+    }(
+        values, provider, sol, size(original), slot
     )
+end
+
+function _saved_ad_context(sol::AbstractTimeseriesSolution, sym, j::Integer)
+    provider = saved_symbol_provider(sol, true)
+    provider isa SavedSymbolProvider || return nothing
+    i_raw = symbolic_type(sym) != NotSymbolic() ? variable_index(sol, sym) : sym
+    if i_raw !== nothing
+        i = symbolic_type(sym) != NotSymbolic() ? variable_index(provider, sym) : sym
+        return (; is_observed = false, index = i)
+    end
+    obsfn = SymbolicIndexingInterface.observed(provider.sol, sym)
+    is_sc_expr = sym isa Expr &&
+        get_root_indp(provider.sol.prob) isa SymbolicIndexingInterface.SymbolCache
+    is_sc_expr && check_expression_states(provider, sym)
+    return (; is_observed = true, obsfn, provider, slot = Int(j), is_sc_expr)
+end
+
+function _saved_ad_state(provider::SavedSymbolProvider, u, slot::Int, sol, is_sc_expr::Bool)
+    if is_sc_expr
+        original = state_values(provider.sol.prob)
+        if original isa AbstractVector
+            indices = get_saved_state_idxs(get_saved_subsystem(provider.sol))
+            return isempty(indices) ? copy(original) :
+                remake_buffer(provider.sol, original, indices, u isa Number ? [u] : u)
+        end
+    end
+    return observed_state(provider, _wrap_saved_slot(u, slot, sol))
 end
 
 function check_expression_states(provider, sym)

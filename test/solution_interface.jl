@@ -1,5 +1,6 @@
 using Test, SciMLBase
 using ConstructionBase: setproperties
+using JLArrays: JLArray, GPUArrays
 using LinearAlgebra
 using RecursiveArrayTools: DiffEqArray
 using StaticArrays
@@ -787,15 +788,17 @@ end
 
     # Non-observed getters on partial SavedSubsystem are not wrapped in SavedSolutionGetter
     g_x = SymbolicIndexingInterface.getsym(sol, :x)
-    g_x_inb = SymbolicIndexingInterface.getsym(sol, :x; inbounds = true)
     g_t = SymbolicIndexingInterface.getsym(sol, :t)
     @test !(g_x isa SciMLBase.SavedSolutionGetter)
-    @test !(g_x_inb isa SciMLBase.SavedSolutionGetter)
     @test !(g_t isa SciMLBase.SavedSolutionGetter)
     @test g_x(sol) == [1.0, 3.0, 3.0, 5.0]
     @test g_x(sol, 2) == 3.0
-    @test g_x_inb(sol, 2) == 3.0
     @test g_t(sol) == ts
+    if pkgversion(SymbolicIndexingInterface) >= v"0.3.57"
+        g_x_inb = SymbolicIndexingInterface.getsym(sol, :x; inbounds = true)
+        @test !(g_x_inb isa SciMLBase.SavedSolutionGetter)
+        @test g_x_inb(sol, 2) == 3.0
+    end
 
     # Reused observed getter called inside a callback / NotTimeseries provider sees nothing
     g_obs = SymbolicIndexingInterface.getsym(sol, :twice_x)
@@ -926,4 +929,134 @@ end
     @test sol_dp[:twice_x, BitVector([false, true, true, false])] == [7.0, 7.0]
     @test cp.calls == 1
     @test getindex.(seen, 1) == [2, 3]
+end
+
+struct SlotArrSym end
+SymbolicIndexingInterface.symbolic_type(::SlotArrSym) = SymbolicIndexingInterface.ArraySymbolic()
+
+struct SlotArrSys end
+SymbolicIndexingInterface.symbolic_container(::SlotArrSys) = SymbolCache([:x, :y], [], :t)
+SymbolicIndexingInterface.is_variable(::SlotArrSys, ::SlotArrSym) = true
+SymbolicIndexingInterface.variable_index(::SlotArrSys, ::SlotArrSym) = [1]
+SymbolicIndexingInterface.is_observed(::SlotArrSys, sym) = sym === :obs
+Base.getproperty(::SlotArrSys, sym::Symbol) =
+    sym === :obs ? :(1 * x) : throw(ArgumentError("Unknown observation $sym"))
+SymbolicIndexingInterface.get_all_timeseries_indexes(::SlotArrSys, sym) =
+    Set([SymbolicIndexingInterface.ContinuousTimeseries()])
+
+struct SlotDirectSol{U, T, P, SS} <: SciMLBase.AbstractTimeseriesSolution{Float64, 2, U}
+    u::U
+    t::T
+    prob::P
+    saved_subsystem::SS
+end
+SymbolicIndexingInterface.state_values(s::SlotDirectSol, i::Integer) = s.u[i]
+SymbolicIndexingInterface.state_values(s::SlotDirectSol) = s.u
+
+struct SlotDecodedSol{U, T, P, SS} <: SciMLBase.AbstractTimeseriesSolution{Float64, 2, U}
+    u::U
+    t::T
+    prob::P
+    saved_subsystem::SS
+    decoded::Vector{Vector{Float64}}
+    bulk_hits::Base.RefValue{Int}
+    cart_hits::Base.RefValue{Int}
+end
+SymbolicIndexingInterface.state_values(s::SlotDecodedSol) = (s.bulk_hits[] += 1; s.decoded)
+SymbolicIndexingInterface.state_values(s::SlotDecodedSol, i::CartesianIndex) =
+    (s.cart_hits[] += 1; s.decoded[only(Tuple(i))])
+SymbolicIndexingInterface.state_values(s::SlotDecodedSol, i::Integer) =
+    error("unexpected integer state_values($i)")
+
+@testset "saved_slot reused getter, bulk indexing, and custom state_values" begin
+    # Finding 2: reused getter carries the invoking solution alongside its slot
+    seen_reuse = Tuple{Any, Union{Nothing, Int}}[]
+    obs_reuse = (sym, u, p, t) -> begin
+        sc = SymbolicIndexingInterface.symbolic_container(u)
+        sl = SciMLBase.saved_slot(u)
+        push!(seen_reuse, (sc, sl))
+        return sl === nothing ? u[1] : sc.u[sl][1]
+    end
+    f_r = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = SavedObservations(), observed = obs_reuse)
+    prob_r = ODEProblem(f_r, [1.0, 9.0], (0.0, 2.0))
+    _, ss_r = SciMLBase.get_save_idxs_and_saved_subsystem(prob_r, [:x])
+    sol_a = SciMLBase.build_solution(prob_r, nothing, [0.0, 1.0], [[1.0], [2.0]]; saved_subsystem = ss_r)
+    sol_b = SciMLBase.build_solution(
+        prob_r, nothing, [0.0, 1.0, 1.0], [[1.0], [3.0], [5.0]]; saved_subsystem = ss_r
+    )
+    g_a = SymbolicIndexingInterface.getsym(sol_a, :twice_x)
+    g_b = SymbolicIndexingInterface.getsym(sol_b, :twice_x)
+
+    empty!(seen_reuse)
+    @test g_a(sol_b, 3) == 5.0
+    @test seen_reuse == [(sol_b, 3)]
+
+    empty!(seen_reuse)
+    @test g_a(sol_b) == [1.0, 3.0, 5.0]
+    @test getindex.(seen_reuse, 2) == [1, 2, 3]
+    @test all(x -> x[1] === sol_b, seen_reuse)
+
+    empty!(seen_reuse)
+    @test g_a(sol_b, [3, 2]) == [5.0, 3.0]
+    @test getindex.(seen_reuse, 2) == [3, 2]
+    @test all(x -> x[1] === sol_b, seen_reuse)
+
+    empty!(seen_reuse)
+    @test g_a(sol_a, 2) == 2.0
+    @test seen_reuse == [(sol_a, 2)]
+
+    empty!(seen_reuse)
+    @test g_b(sol_b, 3) == 5.0
+    @test seen_reuse == [(sol_b, 3)]
+
+    # Finding 3: mixed array-symbolic + observed getter preserves bulk JLArray indexing
+    seen_arr = Union{Nothing, Int}[]
+    obs_arr = (sym, u, p, t) -> (push!(seen_arr, SciMLBase.saved_slot(u)); 2.0)
+    f_arr = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = SlotArrSys(), observed = obs_arr)
+    prob_arr = ODEProblem(f_arr, JLArray([1.0, 9.0]), (0.0, 2.0))
+    ss_arr = SciMLBase.SavedSubsystem(prob_arr, prob_arr.p, [1])
+    sol_arr = SlotDirectSol(
+        [JLArray([1.0]), JLArray([3.0]), JLArray([5.0])],
+        [0.0, 1.0, 1.0], prob_arr, ss_arr
+    )
+    GPUArrays.allowscalar(false)
+    @test sol_arr[SlotArrSym(), 2] isa JLArray
+    @test Array(sol_arr[SlotArrSym(), 2]) == [3.0]
+    @test sol_arr[:obs, 2] == 2.0
+
+    empty!(seen_arr)
+    r_mix = sol_arr[(SlotArrSym(), :obs), 2]
+    @test r_mix[1] isa JLArray
+    @test Array(r_mix[1]) == [3.0]
+    @test r_mix[2] == 2.0
+    @test seen_arr == [2]
+
+    empty!(seen_arr)
+    r_batch = sol_arr[(SlotArrSym(), :obs), [3, 2]]
+    @test length(r_batch) == 2
+    @test r_batch[1][1] isa JLArray && Array(r_batch[1][1]) == [5.0]
+    @test r_batch[2][1] isa JLArray && Array(r_batch[2][1]) == [3.0]
+    @test getindex.(r_batch, 2) == [2.0, 2.0]
+    @test seen_arr == [3, 2]
+
+    # Finding 4: custom state_values(sol) and state_values(sol, ::CartesianIndex) are preserved
+    seen_dec = Union{Nothing, Int}[]
+    obs_dec = (sym, u, p, t) -> (push!(seen_dec, SciMLBase.saved_slot(u)); u[1])
+    f_dec = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = SavedObservations(), observed = obs_dec)
+    prob_dec = ODEProblem(f_dec, [0.0, 0.0], (0.0, 1.0))
+    ss_dec = SciMLBase.SavedSubsystem(prob_dec, prob_dec.p, [1])
+    sol_dec = SlotDecodedSol(
+        [[99.0], [98.0]],
+        [0.0, 1.0], prob_dec, ss_dec,
+        [[0.0], [2.0]], Ref(0), Ref(0)
+    )
+    empty!(seen_dec)
+    @test sol_dec[:twice_x] == [0.0, 2.0]
+    @test sol_dec.bulk_hits[] == 1
+    @test seen_dec == [1, 2]
+
+    empty!(seen_dec)
+    @test sol_dec[:twice_x, CartesianIndex(2)] == 2.0
+    @test sol_dec.cart_hits[] == 1
+    @test seen_dec == [2]
 end

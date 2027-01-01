@@ -111,6 +111,7 @@ const _ei_own_internals = (
     :_checkinit_algebraic_rows,
     :set_mooncakeoriginator_if_mooncake,
     :DualEltypeChecker,
+    :SavedStateView, :_saved_ad_context, :_saved_ad_state, :saved_position,
     :_reshape, :add_labels!, :anyeltypedual, :build_linear_solution, :checkkwargs,
     :diffeq_to_arrays, :getobserved, :handle_distribution_u0, :interpret_vars,
     :isdistribution, :isdualtype,
