@@ -433,3 +433,334 @@ SymbolicIndexingInterface.get_all_timeseries_indexes(::_ResolvedObsSys, sym) =
     @test zg_int.grad[1].u == [[0.0, 0.0], [1.0, 0.0]]
     @test zg_int.grad[1].prob.p == [0.0]
 end
+
+struct _OriginObsSys end
+SymbolicIndexingInterface.symbolic_container(::_OriginObsSys) =
+    SymbolicIndexingInterface.SymbolCache([:x, :y], [:p], :t)
+SymbolicIndexingInterface.is_observed(::_OriginObsSys, sym) = sym === :obs
+Base.getproperty(::_OriginObsSys, sym::Symbol) =
+    sym === :obs ? :(p * x) : throw(ArgumentError("Unknown observation $sym"))
+SymbolicIndexingInterface.get_all_timeseries_indexes(::_OriginObsSys, sym) =
+    Set([SymbolicIndexingInterface.ContinuousTimeseries()])
+
+struct _OriginObsSys3 end
+SymbolicIndexingInterface.symbolic_container(::_OriginObsSys3) =
+    SymbolicIndexingInterface.SymbolCache([:x, :y, :z], [:p], :t)
+SymbolicIndexingInterface.is_observed(::_OriginObsSys3, sym) = sym === :obs
+Base.getproperty(::_OriginObsSys3, sym::Symbol) =
+    sym === :obs ? :(p * x) : throw(ArgumentError("Unknown observation $sym"))
+SymbolicIndexingInterface.get_all_timeseries_indexes(::_OriginObsSys3, sym) =
+    Set([SymbolicIndexingInterface.ContinuousTimeseries()])
+
+@testset "Projected originating-solution cotangents and single-eval stateful callbacks" begin
+    # P0 #1: scalar save_idxs = 1 reading from originating solution via symbolic_container
+    function from_origin(sym, u, p, t)
+        if applicable(SymbolicIndexingInterface.symbolic_container, u)
+            sol = SymbolicIndexingInterface.symbolic_container(u)
+            j = findfirst(==(t), sol.t)
+            return p * sol.u[j]
+        end
+        return p * only(u)
+    end
+    fn_origin = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = _OriginObsSys(), observed = from_origin)
+    prob_origin = ODEProblem(fn_origin, [2.0, 9.0], (0.0, 1.0), 7.0)
+    ss_origin = SciMLBase.SavedSubsystem(prob_origin, prob_origin.p, 1)
+    sol_origin = SciMLBase.build_solution(
+        prob_origin, nothing, [0.0, 1.0], [2.0, 5.0]; saved_subsystem = ss_origin
+    )
+    du2_fd = ForwardDiff.derivative(
+        u2 -> SciMLBase.build_solution(
+            prob_origin, nothing, [0.0, 1.0], [oftype(u2, 2.0), u2]; saved_subsystem = ss_origin
+        )[:obs, 2],
+        5.0
+    )
+    dp_fd = ForwardDiff.derivative(
+        pv -> SciMLBase.build_solution(
+            remake(prob_origin; p = pv), nothing, [0.0, 1.0], [2.0, 5.0];
+            saved_subsystem = ss_origin
+        )[:obs, 2],
+        7.0
+    )
+    @test du2_fd == 7.0
+    @test dp_fd == 5.0
+    zg_origin = Zygote.withgradient(s -> s[:obs, 2], sol_origin)
+    @test zg_origin.val == 35.0
+    @test zg_origin.grad[1].u == [0.0, 7.0]
+    @test zg_origin.grad[1].prob.p == 5.0
+
+    # Direct-state u[1] control on identical scalar-save fixture
+    direct_obs(sym, u, p, t) = p * u[1]
+    fn_direct = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = _OriginObsSys(), observed = direct_obs)
+    prob_direct = ODEProblem(fn_direct, [2.0, 9.0], (0.0, 1.0), 7.0)
+    ss_direct = SciMLBase.SavedSubsystem(prob_direct, prob_direct.p, 1)
+    sol_direct = SciMLBase.build_solution(
+        prob_direct, nothing, [0.0, 1.0], [2.0, 5.0]; saved_subsystem = ss_direct
+    )
+    zg_direct = Zygote.withgradient(s -> s[:obs, 2], sol_direct)
+    @test zg_direct.val == 35.0
+    @test zg_direct.grad[1].u == [0.0, 7.0]
+    @test zg_direct.grad[1].prob.p == 5.0
+
+    # Different saved slot through originating solution: scalar, vector, partial reordered
+    function diff_slot_sc(sym, u, p, t)
+        sol = SymbolicIndexingInterface.symbolic_container(u)
+        return p * sol.u[1]
+    end
+    fn_ds = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = _OriginObsSys(), observed = diff_slot_sc)
+    prob_ds = ODEProblem(fn_ds, [2.0, 9.0], (0.0, 1.0), 7.0)
+    ss_ds = SciMLBase.SavedSubsystem(prob_ds, prob_ds.p, 1)
+    sol_ds = SciMLBase.build_solution(
+        prob_ds, nothing, [0.0, 1.0], [2.0, 5.0]; saved_subsystem = ss_ds
+    )
+    zg_ds = Zygote.withgradient(s -> s[:obs, 2], sol_ds)
+    @test zg_ds.val == 14.0
+    @test zg_ds.grad[1].u == [7.0, 0.0]
+    @test zg_ds.grad[1].prob.p == 2.0
+
+    function diff_slot_vec(sym, u, p, t)
+        sol = SymbolicIndexingInterface.symbolic_container(u)
+        return p[1] * sol.u[1][1]
+    end
+    fn_dv = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = _OriginObsSys(), observed = diff_slot_vec)
+    prob_dv = ODEProblem(fn_dv, [2.0, 9.0], (0.0, 1.0), [7.0])
+    _, ss_dv = SciMLBase.get_save_idxs_and_saved_subsystem(prob_dv, [:x])
+    sol_dv = SciMLBase.build_solution(
+        prob_dv, nothing, [0.0, 1.0], [[2.0], [5.0]]; saved_subsystem = ss_dv
+    )
+    zg_dv = Zygote.withgradient(s -> s[:obs, 2], sol_dv)
+    @test zg_dv.val == 14.0
+    @test zg_dv.grad[1].u == [[7.0], [0.0]]
+    @test zg_dv.grad[1].prob.p == [2.0]
+
+    # Partial reordered [:z, :x]: saved u is [z, x]
+    function diff_slot_3(sym, u, p, t)
+        sol = SymbolicIndexingInterface.symbolic_container(u)
+        return p[1] * (sol.u[1][1] + 2.0 * sol.u[1][2])
+    end
+    fn_d3 = ODEFunction((u, p, t) -> [0.0, 0.0, 0.0]; sys = _OriginObsSys3(), observed = diff_slot_3)
+    prob_d3 = ODEProblem(fn_d3, [2.0, 9.0, 3.0], (0.0, 1.0), [7.0])
+    _, ss_d3 = SciMLBase.get_save_idxs_and_saved_subsystem(prob_d3, [:z, :x])
+    sol_d3 = SciMLBase.build_solution(
+        prob_d3, nothing, [0.0, 1.0], [[3.0, 2.0], [4.0, 5.0]]; saved_subsystem = ss_d3
+    )
+    zg_d3 = Zygote.withgradient(s -> s[:obs, 2], sol_d3)
+    @test zg_d3.val == 49.0
+    @test zg_d3.grad[1].u == [[7.0, 14.0], [0.0, 0.0]]
+    @test zg_d3.grad[1].prob.p == [7.0]
+
+    # Reading problem parameter via sol.prob.p and parameter_values(sol) (plain + DespecializedParameters)
+    for (p_init, p_exp_val, p_fn, du_zero) in (
+            (7.0, 3.0, (sym, u, p, t) -> 3.0 * SymbolicIndexingInterface.symbolic_container(u).prob.p, [0.0, 0.0]),
+            (7.0, 3.0, (sym, u, p, t) -> 3.0 * parameter_values(SymbolicIndexingInterface.symbolic_container(u)), [0.0, 0.0]),
+            ([7.0], [3.0], (sym, u, p, t) -> 3.0 * SymbolicIndexingInterface.symbolic_container(u).prob.p[1], [[0.0], [0.0]]),
+            ([7.0], [3.0], (sym, u, p, t) -> 3.0 * parameter_values(SymbolicIndexingInterface.symbolic_container(u))[1], [[0.0], [0.0]]),
+            (SciMLBase.DespecializedParameters([7.0]), [3.0], (sym, u, p, t) -> 3.0 * parameter_values(SymbolicIndexingInterface.symbolic_container(u))[1], [[0.0], [0.0]]),
+        )
+        fn_p = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = _OriginObsSys(), observed = p_fn)
+        prob_p = ODEProblem(fn_p, [2.0, 9.0], (0.0, 1.0), p_init)
+        if p_init isa Number
+            ss_p = SciMLBase.SavedSubsystem(prob_p, prob_p.p, 1)
+            sol_p = SciMLBase.build_solution(prob_p, nothing, [0.0, 1.0], [2.0, 5.0]; saved_subsystem = ss_p)
+        else
+            _, ss_p = SciMLBase.get_save_idxs_and_saved_subsystem(prob_p, [:x])
+            sol_p = SciMLBase.build_solution(prob_p, nothing, [0.0, 1.0], [[2.0], [5.0]]; saved_subsystem = ss_p)
+        end
+        zg_p = Zygote.withgradient(s -> s[:obs, 2], sol_p)
+        @test zg_p.val == 21.0
+        @test zg_p.grad[1].u == du_zero
+        @test zg_p.grad[1].prob.p == p_exp_val
+    end
+
+    # Inactive parameter case (state-only read via originating solution)
+    fn_uonly = ODEFunction(
+        (u, p, t) -> [0.0, 0.0]; sys = _OriginObsSys(),
+        observed = (sym, u, p, t) -> 4.0 * SymbolicIndexingInterface.symbolic_container(u).u[1],
+    )
+    prob_uonly = ODEProblem(fn_uonly, [2.0, 9.0], (0.0, 1.0), 7.0)
+    ss_uonly = SciMLBase.SavedSubsystem(prob_uonly, prob_uonly.p, 1)
+    sol_uonly = SciMLBase.build_solution(
+        prob_uonly, nothing, [0.0, 1.0], [2.0, 5.0]; saved_subsystem = ss_uonly
+    )
+    zg_uonly = Zygote.withgradient(s -> s[:obs, 2], sol_uonly)
+    @test zg_uonly.val == 8.0
+    @test zg_uonly.grad[1].u == [4.0, 0.0]
+    @test zg_uonly.grad[1].prob.p == 0.0
+
+    # Combined view + originating solution: cotangents must add, not overwrite or double-count
+    function both_states_sc(sym, u, p, t)
+        sol = SymbolicIndexingInterface.symbolic_container(u)
+        return p * (2.0 * u[1] + 3.0 * sol.u[2] + 5.0 * sol.u[1])
+    end
+    fn_bs = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = _OriginObsSys(), observed = both_states_sc)
+    prob_bs = ODEProblem(fn_bs, [2.0, 9.0], (0.0, 1.0), 7.0)
+    ss_bs = SciMLBase.SavedSubsystem(prob_bs, prob_bs.p, 1)
+    sol_bs = SciMLBase.build_solution(
+        prob_bs, nothing, [0.0, 1.0], [2.0, 5.0]; saved_subsystem = ss_bs
+    )
+    # 7 * (2*5 + 3*5 + 5*2) = 7 * 35 = 245; du1 = 35, du2 = 35, dp = 35
+    bs_u_fd = ForwardDiff.gradient(
+        uv -> SciMLBase.build_solution(
+            prob_bs, nothing, [0.0, 1.0], uv; saved_subsystem = ss_bs
+        )[:obs, 2],
+        [2.0, 5.0]
+    )
+    bs_p_fd = ForwardDiff.derivative(
+        pv -> SciMLBase.build_solution(
+            remake(prob_bs; p = pv), nothing, [0.0, 1.0], [2.0, 5.0]; saved_subsystem = ss_bs
+        )[:obs, 2],
+        7.0
+    )
+    @test bs_u_fd == [35.0, 35.0]
+    @test bs_p_fd == 35.0
+    zg_bs = Zygote.withgradient(s -> s[:obs, 2], sol_bs)
+    @test zg_bs.val == 245.0
+    @test zg_bs.grad[1].u == [35.0, 35.0]
+    @test zg_bs.grad[1].prob.p == 35.0
+
+    # Combined view + direct p + different slot + sol.prob.p (via getfield to avoid RAT DiffEqArray + NamedTuple bug)
+    function all_sources_sc(sym, u, p, t)
+        sol = SymbolicIndexingInterface.symbolic_container(u)
+        return 2.0 * p * u[1] + getfield(sol, :u)[1] * sol.prob.p
+    end
+    fn_as = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = _OriginObsSys(), observed = all_sources_sc)
+    prob_as = ODEProblem(fn_as, [2.0, 9.0], (0.0, 1.0), 7.0)
+    ss_as = SciMLBase.SavedSubsystem(prob_as, prob_as.p, 1)
+    sol_as = SciMLBase.build_solution(
+        prob_as, nothing, [0.0, 1.0], [2.0, 5.0]; saved_subsystem = ss_as
+    )
+    # 2*7*5 + 2*7 = 84; du1 = 7, du2 = 14, dp = 10 + 2 = 12
+    as_u_fd = ForwardDiff.gradient(
+        uv -> SciMLBase.build_solution(
+            prob_as, nothing, [0.0, 1.0], uv; saved_subsystem = ss_as
+        )[:obs, 2],
+        [2.0, 5.0]
+    )
+    as_p_fd = ForwardDiff.derivative(
+        pv -> SciMLBase.build_solution(
+            remake(prob_as; p = pv), nothing, [0.0, 1.0], [2.0, 5.0]; saved_subsystem = ss_as
+        )[:obs, 2],
+        7.0
+    )
+    @test as_u_fd == [7.0, 14.0]
+    @test as_p_fd == 12.0
+    zg_as = Zygote.withgradient(s -> s[:obs, 2], sol_as)
+    @test zg_as.val == 84.0
+    @test zg_as.grad[1].u == [7.0, 14.0]
+    @test zg_as.grad[1].prob.p == 12.0
+
+    # Combined view + direct p + sol.prob.p (vector and DespecializedParameters)
+    function all_sources_vec(sym, u, p, t)
+        sol = SymbolicIndexingInterface.symbolic_container(u)
+        return 2.0 * p[1] * u[1] + getfield(sol, :u)[1][1] * parameter_values(sol)[1]
+    end
+    fn_av = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = _OriginObsSys(), observed = all_sources_vec)
+    for p_init in ([7.0], SciMLBase.DespecializedParameters([7.0]))
+        prob_av = ODEProblem(fn_av, [2.0, 9.0], (0.0, 1.0), p_init)
+        _, ss_av = SciMLBase.get_save_idxs_and_saved_subsystem(prob_av, [:x])
+        sol_av = SciMLBase.build_solution(
+            prob_av, nothing, [0.0, 1.0], [[2.0], [5.0]]; saved_subsystem = ss_av
+        )
+        zg_av = Zygote.withgradient(s -> s[:obs, 2], sol_av)
+        @test zg_av.val == 84.0
+        @test zg_av.grad[1].u == [[7.0], [14.0]]
+        @test zg_av.grad[1].prob.p == [12.0]
+    end
+
+    # P0 #2: reset-per-run stateful callback executes exactly once (value and gradient together)
+    calls = Ref(0)
+    seen_sc = Any[]
+    function stateful_obs(sym, u, p, t)
+        if applicable(SymbolicIndexingInterface.symbolic_container, u)
+            g = ChainRulesCore.ignore_derivatives() do
+                calls[] += 1
+                push!(seen_sc, SymbolicIndexingInterface.symbolic_container(u))
+                float(calls[])
+            end
+            _ = SciMLBase.saved_slot(u)
+            return g * (p isa Number ? p : p[1]) * u[1]
+        end
+        return (p isa Number ? p : p[1]) * only(u)
+    end
+    fn_st = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = _OriginObsSys(), observed = stateful_obs)
+    prob_st = ODEProblem(fn_st, [2.0, 9.0], (0.0, 1.0), 7.0)
+    ss_st = SciMLBase.SavedSubsystem(prob_st, prob_st.p, 1)
+    sol_st = SciMLBase.build_solution(
+        prob_st, nothing, [0.0, 1.0], [2.0, 5.0]; saved_subsystem = ss_st
+    )
+    for _ in 1:2
+        calls[] = 0
+        empty!(seen_sc)
+        zg_st = Zygote.withgradient(s -> s[:obs, 2], sol_st)
+        @test calls[] == 1
+        @test zg_st.val == 35.0
+        @test zg_st.grad[1].u == [0.0, 7.0]
+        @test zg_st.grad[1].prob.p == 5.0
+        @test length(seen_sc) == 1 && seen_sc[1] === sol_st
+    end
+
+    # ForwardDiff single-eval control for stateful callback
+    calls[] = 0
+    st_fd = ForwardDiff.derivative(
+        u2 -> SciMLBase.build_solution(
+            prob_st, nothing, [0.0, 1.0], [oftype(u2, 2.0), u2]; saved_subsystem = ss_st
+        )[:obs, 2],
+        5.0
+    )
+    @test calls[] == 1
+    @test st_fd == 7.0
+
+    # Stateful callback on vector saved state and unprojected solution
+    prob_stv = ODEProblem(fn_st, [2.0, 9.0], (0.0, 1.0), [7.0])
+    _, ss_stv = SciMLBase.get_save_idxs_and_saved_subsystem(prob_stv, [:x])
+    sol_stv = SciMLBase.build_solution(
+        prob_stv, nothing, [0.0, 1.0], [[2.0], [5.0]]; saved_subsystem = ss_stv
+    )
+    calls[] = 0
+    empty!(seen_sc)
+    zg_stv = Zygote.withgradient(s -> s[:obs, 2], sol_stv)
+    @test calls[] == 1
+    @test zg_stv.val == 35.0
+    @test zg_stv.grad[1].u == [[0.0], [7.0]]
+    @test zg_stv.grad[1].prob.p == [5.0]
+    @test length(seen_sc) == 1 && seen_sc[1] === sol_stv
+
+    # Unprojected stateful callback (runs once)
+    u_calls = Ref(0)
+    function stateful_unproj(sym, u, p, t)
+        g = ChainRulesCore.ignore_derivatives() do
+            u_calls[] += 1
+            float(u_calls[])
+        end
+        return g * p[1] * u[1]
+    end
+    fn_stu = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = _OriginObsSys(), observed = stateful_unproj)
+    prob_stu = ODEProblem(fn_stu, [2.0, 9.0], (0.0, 1.0), [7.0])
+    sol_stu = SciMLBase.build_solution(prob_stu, nothing, [0.0, 1.0], [[2.0, 9.0], [5.0, 4.0]])
+    u_calls[] = 0
+    zg_stu = Zygote.withgradient(s -> s[:obs, 2], sol_stu)
+    @test u_calls[] == 1
+    @test zg_stu.val == 35.0
+    @test zg_stu.grad[1].u == [[0.0, 0.0], [7.0, 0.0]]
+    @test zg_stu.grad[1].prob.p == [5.0]
+
+    # Independent variable control on projected solution
+    zg_t = Zygote.withgradient(s -> s[:t, 2], sol_stv)
+    @test zg_t.val == 1.0
+    @test zg_t.grad[1].u == [[0.0], [0.0]]
+    @test zg_t.grad[1].prob.p == [0.0]
+
+    # Large-history single-slot forward path executes callback exactly once
+    n_big = 2000
+    sol_big = SciMLBase.build_solution(
+        prob_stv, nothing, collect(range(0.0, 1.0; length = n_big)),
+        [[Float64(k)] for k in 1:n_big]; saved_subsystem = ss_stv
+    )
+    calls[] = 0
+    zg_big = Zygote.withgradient(s -> s[:obs, 2], sol_big)
+    @test calls[] == 1
+    @test zg_big.val == 14.0
+    @test zg_big.grad[1].u[2] == [7.0]
+    @test zg_big.grad[1].u[1] == [0.0]
+    @test zg_big.grad[1].u[end] == [0.0]
+    @test zg_big.grad[1].prob.p == [2.0]
+end

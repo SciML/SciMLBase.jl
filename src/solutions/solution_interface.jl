@@ -272,20 +272,37 @@ end
 _saved_observed_args(provider, u) = (u, nothing, provider.sol)
 _saved_observed_args(provider, u::SavedSlotValue) = (u.values, u.slot, u.sol)
 
+function _saved_observed_callable(provider::SavedSymbolProvider, sym)
+    return SymbolicIndexingInterface.observed(provider.sol, sym),
+        saved_observed_state(provider, sym)
+end
+
 function SymbolicIndexingInterface.observed(provider::SavedSymbolProvider, sym)
-    f = SymbolicIndexingInterface.observed(provider.sol, sym)
-    project = saved_observed_state(provider, sym)
+    f, project = _saved_observed_callable(provider, sym)
     return (u, args...) -> f(project(_saved_observed_args(provider, u)...), args...)
 end
 
 function _saved_ad_context(sol, sym, j)
     provider = saved_symbol_provider(sol, true)
-    i = symbolic_type(sym) == NotSymbolic() ? sym : variable_index(provider, sym)
-    if i === nothing && provider isa SavedSymbolProvider
-        project = saved_observed_state(saved_symbol_provider(sol, false), sym)
-        return i, project(state_values(sol, j), Int(j), sol), get_saved_subsystem(sol)
+    i = if symbolic_type(sym) === NotSymbolic()
+        sym isa Union{Tuple, AbstractArray} &&
+            any(x -> symbolic_type(x) !== NotSymbolic(), sym) ? nothing : sym
+    else
+        variable_index(provider, sym)
     end
-    return i, sol.u[j], nothing
+    p = parameter_values(sol)
+    t = current_time(sol, j)
+    if i === nothing && is_observed(sol, sym)
+        obs_provider = saved_symbol_provider(sol, false)
+        if obs_provider isa SavedSymbolProvider
+            obs, project = _saved_observed_callable(obs_provider, sym)
+            slotval = state_values(SavedObservationProvider(sol), j)
+            state = project(_saved_observed_args(obs_provider, slotval)...)
+            return i, obs, state, p, t, get_saved_subsystem(sol)
+        end
+        return i, SymbolicIndexingInterface.observed(sol, sym), state_values(sol, j), p, t, nothing
+    end
+    return i, nothing, sol.u[j], p, t, nothing
 end
 
 function SymbolicIndexingInterface.getsym(sol::AbstractTimeseriesSolution, sym; kwargs...)
