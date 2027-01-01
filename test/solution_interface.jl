@@ -5,7 +5,8 @@ using RecursiveArrayTools: DiffEqArray
 using StaticArrays
 import SymbolicIndexingInterface
 using SymbolicIndexingInterface:
-    ParameterTimeseriesCollection, SymbolCache, Timeseries, get_parameter_timeseries_collection,
+    ParameterTimeseriesCollection, ParameterTimeseriesIndex, SymbolCache, Timeseries,
+    get_parameter_timeseries_collection,
     is_observed, is_parameter_timeseries, is_variable
 
 struct ConvertibleRetcode
@@ -229,6 +230,51 @@ end
     err = caught(() -> SciMLBase.hold_discrete([[1.0]], [0.5], 0.2))
     @test err isa ErrorException
     @test occursin("before initial save 0.5", err.msg)
+end
+
+struct DiscreteInterpolationSystem{C}
+    cache::C
+end
+
+SymbolicIndexingInterface.symbolic_container(sys::DiscreteInterpolationSystem) = sys.cache
+
+function SciMLBase.create_parameter_timeseries_collection(::DiscreteInterpolationSystem, p, tspan)
+    return ParameterTimeseriesCollection((DiffEqArray([only(p)], [first(tspan)]),), p)
+end
+
+function SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
+        ::DiscreteInterpolationSystem, ::Tuple{Float64}, update::Pair
+    )
+    return (last(update),)
+end
+
+@testset "Discrete parameter interpolation continuity" begin
+    cache = SymbolCache([:x], [:p], :t; timeseries_parameters = Dict(:p => ParameterTimeseriesIndex(1, 1)))
+    sys = DiscreteInterpolationSystem(cache)
+    for prob in (
+            ODEProblem(ODEFunction((u, p, t) -> [1.0]; sys), [0.0], (0.0, 3.0), (0.0,)),
+            RODEProblem(RODEFunction((u, p, t, W) -> [1.0]; sys), [0.0], (0.0, 3.0), (0.0,)),
+        )
+        sol = SciMLBase.build_solution(prob, nothing, [0.0, 3.0], [[0.0], [3.0]])
+        for (t, p) in [(0.0, 1.0), (1.0, 2.0), (1.0, 3.0), (1.0, 4.0), (2.0, 5.0)]
+            SciMLBase.save_discretes!(sol, t, p, 1)
+        end
+
+        @test sol(1.0; idxs = :p) == 1.0
+        @test sol(2.0; idxs = :p) == 4.0
+        times = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0]
+        for (continuity, expected) in (
+                (:left, [0.0, 1.0, 1.0, 4.0, 4.0, 5.0]),
+                (:right, [1.0, 1.0, 4.0, 4.0, 5.0, 5.0]),
+            )
+            @test sol(1.0; idxs = [:x, :p], continuity) == [1.0, expected[3]]
+            @test sol(2.0; idxs = [:x, :p], continuity) == [2.0, expected[5]]
+            @test sol(times; idxs = :p, continuity).u == expected
+            @test sol(times; idxs = [:x, :p], continuity).u == [[t, p] for (t, p) in zip(times, expected)]
+            sampled = get_parameter_timeseries_collection(sol(times; continuity))
+            @test sampled[ParameterTimeseriesIndex(1, 1)] == expected
+        end
+    end
 end
 
 @testset "ODESolution property replacement preserves state metadata" begin
@@ -552,4 +598,54 @@ end
     ss = SciMLBase.SavedSubsystem(sc, p, [:x])
     @test ss isa SciMLBase.SavedSubsystem
     @test SciMLBase.get_saved_state_idxs(ss) == [1]
+end
+
+@testset "integer save_idxs state mapping" begin
+    syms = [:x, :y, :z]
+    sc = SymbolCache(syms, [], :t)
+    prob = ODEProblem(ODEFunction((u, p, t) -> -u; sys = sc), [1.0, 2.0, 3.0], (0.0, 1.0))
+    ts = [0.0, 1.0]
+    for idx in eachindex(syms)
+        expected = [prob.u0[idx], prob.u0[idx] / 2]
+        for selection in (idx, [idx], syms[idx])
+            save_idxs, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, selection)
+            @test save_idxs == (selection isa Vector ? [idx] : idx)
+            @test ss.state_map == Dict(idx => 1)
+            @test SciMLBase.get_saved_state_idxs(ss) == [idx]
+            us = save_idxs isa Int ? expected : [[v] for v in expected]
+            sol = SciMLBase.build_solution(prob, nothing, ts, us; saved_subsystem = ss)
+            @test sol[syms[idx]] == expected
+        end
+    end
+end
+
+@testset "SavedStateView exposes originating solution via symbolic_container" begin
+    seen_sols = Any[]
+    function obs(::Expr, u, p, t)
+        push!(seen_sols, SymbolicIndexingInterface.symbolic_container(u))
+        return 2 * u[1] + t
+    end
+    f = ODEFunction((u, p, t) -> [2.0, -3.0]; sys = SavedObservations(), observed = obs)
+    prob = ODEProblem(f, [1.0, 9.0], (0.0, 1.0))
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [:x])
+    sol1 = SciMLBase.build_solution(
+        prob, nothing, [0.0, 1.0], [[1.0], [3.0]];
+        saved_subsystem = ss, interp = SciMLBase.LinearInterpolation([0.0, 1.0], [[1.0], [3.0]]),
+    )
+    sol2 = SciMLBase.build_solution(
+        prob, nothing, [0.0, 1.0], [[2.0], [5.0]];
+        saved_subsystem = ss, interp = SciMLBase.LinearInterpolation([0.0, 1.0], [[2.0], [5.0]]),
+    )
+    @test sol1[:twice_x] == [2.0, 7.0]
+    @test sol1[:twice_x, 2] == 7.0
+    @test sol1(0.5; idxs = :twice_x) == 4.5
+    @test sol1([0.0, 1.0]; idxs = :twice_x).u == [2.0, 7.0]
+    @test length(seen_sols) == 6
+    @test all(s -> s === sol1, seen_sols)
+
+    empty!(seen_sols)
+    @test sol2[:twice_x] == [4.0, 11.0]
+    @test sol2(0.5; idxs = :twice_x) == 7.5
+    @test length(seen_sols) == 3
+    @test all(s -> s === sol2, seen_sols)
 end

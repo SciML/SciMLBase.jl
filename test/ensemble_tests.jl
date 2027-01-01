@@ -131,6 +131,146 @@ RecipesBase.is_key_supported(::Symbol) = true
     @test ribbon_s ≈ sem_ribbon(summ_v)
 end
 
+@testset "EnsembleSummary matches the individual timeseries statistics" begin
+    function test_summary(summ, meanvar, med, qlow, qhigh)
+        for (actual, expected) in zip(
+                (summ.u, summ.v, summ.med, summ.qlow, summ.qhigh),
+                (meanvar..., med, qlow, qhigh)
+            )
+            @test typeof(actual) == typeof(expected)
+            @test actual.u == expected.u
+            @test actual.t == expected.t
+        end
+    end
+
+    ts = [0.0, 0.5, 1.0]
+    scalars = [[1.0, 2.0, 4.0], [2.0, 3.0, 5.0], [4.0, 7.0, 11.0], [0.5, 1.5, 3.5]]
+    states = (
+        identity,
+        x -> Float32(x),
+        x -> [x, -2x, x^2],
+        x -> [x 2x 3x; -x x^2 1.0],
+    )
+    quantiles = [0.2, 0.7]
+    for state in states
+        us = [state.(u) for u in scalars]
+        prob = ODEProblem((u, p, t) -> u, us[1][1], (0.0, 1.0))
+        sim = EnsembleSolution(
+            [
+                SciMLBase.build_solution(
+                    prob, :NoAlgorithm, ts, u; retcode = SciMLBase.ReturnCode.Success
+                ) for u in us
+            ], 0.0, true
+        )
+        for times in (ts, [0.1, 0.25, 0.9], 0.0:0.25:1.0)
+            test_summary(
+                EnsembleSummary(sim, times; quantiles),
+                EA.timeseries_point_meanvar(sim, times),
+                EA.timeseries_point_median(sim, times),
+                EA.timeseries_point_quantile(sim, quantiles[1], times),
+                EA.timeseries_point_quantile(sim, quantiles[2], times)
+            )
+        end
+
+        # trajectories that are not solutions are compared by saved step
+        steps = EnsembleSolution([(; t = ts, u) for u in us], 0.0, true)
+        test_summary(
+            EnsembleSummary(steps, ts; quantiles),
+            EA.timeseries_steps_meanvar(steps),
+            EA.timeseries_steps_median(steps),
+            EA.timeseries_steps_quantile(steps, quantiles[1]),
+            EA.timeseries_steps_quantile(steps, quantiles[2])
+        )
+    end
+end
+
+@testset "componentwise vectors over many trajectories" begin
+    sim = EnsembleSolution(
+        [(; t = [0.0], u = [u]) for u in (1.0f0, 2.0, 3)], 0.0, true
+    )
+    @test EA.componentwise_vectors_timestep(sim, 1)::Vector{Float64} == [1.0, 2.0, 3.0]
+
+    sim = EnsembleSolution(
+        [(; t = [0.0], u = [u]) for u in (Float32[1, 2], [3.0, 4.0])], 0.0, true
+    )
+    @test EA.componentwise_vectors_timestep(sim, 1)::Vector{Vector{Float64}} ==
+        [[1.0, 3.0], [2.0, 4.0]]
+
+    N = 1000
+    sim = EnsembleSolution([(; t = [0.0], u = [Float64(i)]) for i in 1:N], 0.0, true)
+    allocated(sim) = @allocated EA.componentwise_vectors_timestep(sim, 1)
+    allocated(sim)
+    @test allocated(sim) < 2 * sizeof(Float64) * N
+
+    prob = ODEProblem((u, p, t) -> u, 1.0, (0.0, 1.0))
+    sim = EnsembleSolution(
+        [
+            SciMLBase.build_solution(
+                prob, :NoAlgorithm, [0.0, 1.0], [i, i + 1];
+                retcode = SciMLBase.ReturnCode.Success
+            ) for i in 1.0:N
+        ], 0.0, true
+    )
+    allocated_timepoint(sim) = @allocated EA.componentwise_vectors_timepoint(sim, 0.5)
+    allocated_timepoint(sim)
+    @test allocated_timepoint(sim) < 2 * sizeof(Float64) * N
+
+    vals = collect(1.0:N)
+    quantiles = [0.05, 0.95]
+    allocated_summary(vals, quantiles) =
+        @allocated EA._summary_statistics(vals, 1.0, quantiles)
+    allocated_summary(vals, quantiles)
+    @test allocated_summary(vals, quantiles) < 5 * sizeof(Float64) * N
+end
+
+# an axis whose values are its own indices
+struct ShiftedAxis <: AbstractUnitRange{Int}
+    first::Int
+    length::Int
+end
+Base.first(ax::ShiftedAxis) = ax.first
+Base.last(ax::ShiftedAxis) = ax.first + ax.length - 1
+Base.length(ax::ShiftedAxis) = ax.length
+Base.axes(ax::ShiftedAxis) = (ax,)
+Base.getindex(ax::ShiftedAxis, i::Int) = (checkbounds(ax, i); i)
+
+struct ShiftedVector{T} <: AbstractVector{T}
+    data::Vector{T}
+    first::Int
+end
+Base.size(v::ShiftedVector) = size(v.data)
+Base.axes(v::ShiftedVector) = (ShiftedAxis(v.first, length(v.data)),)
+Base.getindex(v::ShiftedVector, i::Int) = v.data[i - v.first + 1]
+Base.setindex!(v::ShiftedVector, x, i::Int) = v.data[i - v.first + 1] = x
+# lets comprehensions over a `ShiftedVector` keep its axes, as with OffsetArrays
+function Base.similar(::Type{<:Array{T}}, axes::Tuple{ShiftedAxis}) where {T}
+    ax = only(axes)
+    return ShiftedVector(Vector{T}(undef, length(ax)), first(ax))
+end
+
+@testset "offset-indexed trajectory storage, first index $start" for start in (-3, 0)
+    prob = ODEProblem((u, p, t) -> u, 1.0, (0.0, 1.0))
+    sols = [
+        SciMLBase.build_solution(
+            prob, :NoAlgorithm, [0.0, 1.0], u; retcode = SciMLBase.ReturnCode.Success
+        ) for u in ([1.0, 2.0], [3.0, 5.0])
+    ]
+    sim = EnsembleSolution(ShiftedVector(sols, start), (2,), 0.0, true, nothing)
+    @test EA.componentwise_vectors_timestep(sim, 2)::Vector{Float64} == [2.0, 5.0]
+    @test EA.componentwise_vectors_timepoint(sim, 0.5)::Vector{Float64} == [1.5, 4.0]
+    @test EA.timepoint_quantile(sim, 0.5, 0.5) == 2.75
+
+    # `EnsembleSummary` reads `sim.u[1]`, so index 1 has to exist
+    if start == 0
+        summ = EnsembleSummary(sim, [0.0, 1.0])
+        @test summ.u.u == summ.med.u == [2.0, 3.5]
+        @test summ.qlow.u ≈ [1.1, 2.15]
+        @test summ.qhigh.u ≈ [2.9, 4.85]
+        @test summ.num_monte == 2
+    end
+end
+
+
 @testset "calculate_ensemble_errors with empty u_analytic or u" begin
     prob = ODEProblem((u, p, t) -> u, 1.0, (0.0, 1.0))
     ts = [0.0, 0.5, 1.0]

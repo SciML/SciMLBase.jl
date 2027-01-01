@@ -4,7 +4,7 @@ should_warn_paramtype(p::AbstractArray) = !isconcretetype(eltype(p))
 should_warn_paramtype(::Dict{K, V}) where {K, V} = !isconcretetype(V)
 should_warn_paramtype(p::AbstractArray{<:AbstractArray}) = any(should_warn_paramtype, p)
 should_warn_paramtype(p::Tuple) = any(should_warn_paramtype, p)
-should_warn_paramtype(p::NamedTuple) = any(should_warn_paramtype, p)
+should_warn_paramtype(p::NamedTuple) = should_warn_paramtype(values(p))
 should_warn_paramtype(p) = false
 
 const WARN_PARAMTYPE_MESSAGE = """
@@ -24,7 +24,7 @@ To turn it off globally within the active project you can execute the following 
 ```julia
 using Preferences, UUIDs
 set_preferences!(
-    UUID("1dea7af3-3e70-54e6-95c3-0bf5283fa5ed"), "PerformanceWarnings" => false
+    UUID("0bca4576-84f4-4d90-8ffe-ffa030f20462"), "PerformanceWarnings" => false
 )
 ```
 """

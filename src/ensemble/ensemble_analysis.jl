@@ -16,6 +16,13 @@ using RecursiveArrayTools: RecursiveArrayTools, DiffEqArray, VectorOfArray,
 using StaticArraysCore: SArray
 using DocStringExtensions: DocStringExtensions, SIGNATURES
 
+# `[itr...]`, without splatting one argument per trajectory when `u` is a `Vector`
+function _promoted_collect(u, itr)
+    u isa Vector || return [itr...]
+    v = collect(itr)
+    return isconcretetype(eltype(v)) ? v : [v...]
+end
+
 # Getters
 """
 $(SIGNATURES)
@@ -55,7 +62,7 @@ values of one state component across all trajectories, preserving the component
 layout needed by the summary-statistic helpers.
 """
 function componentwise_vectors_timestep(sim, i)
-    arr = [get_timestep(sim, i)...]
+    arr = _promoted_collect(sim.u, get_timestep(sim, i))
     if arr[1] isa AbstractArray
         return vecarr_to_vectors(VectorOfArray(arr))
     else
@@ -74,7 +81,7 @@ values of one state component across all trajectories, using the same component
 layout as [`componentwise_vectors_timestep`](@ref).
 """
 function componentwise_vectors_timepoint(sim, t)
-    arr = [get_timepoint(sim, t)...]
+    arr = _promoted_collect(sim.u, get_timepoint(sim, t))
     if arr[1] isa AbstractArray
         return vecarr_to_vectors(VectorOfArray(arr))
     else
@@ -388,6 +395,23 @@ function timepoint_weighted_meancov(sim, W, t1, t2)
     return componentwise_weighted_meancov(get_timepoint(sim, t1), get_timepoint(sim, t2), W)
 end
 
+# `vals` holds one value per trajectory; `state` gives the shape of array-valued states
+function _summary_statistics(vals, state, quantiles)
+    m, v = componentwise_meanvar(vals)
+    arr = vals isa Vector && isconcretetype(eltype(vals)) ? vals : [vals...]
+    if arr[1] isa AbstractArray
+        components = vecarr_to_vectors(VectorOfArray(arr))
+        med = reshape([median(x) for x in components], size(state)...)
+        qlow = reshape([quantile(x, quantiles[1]) for x in components], size(state)...)
+        qhigh = reshape([quantile(x, quantiles[2]) for x in components], size(state)...)
+    else
+        med = median(arr)
+        qlow = quantile(arr, quantiles[1])
+        qhigh = quantile(arr, quantiles[2])
+    end
+    return m, v, med, qlow, qhigh
+end
+
 function SciMLBase.EnsembleSummary(
         sim::SciMLBase.AbstractEnsembleSolution{T, N},
         t = sim.u[1].t; quantiles = [0.05, 0.95]
@@ -400,16 +424,28 @@ function SciMLBase.EnsembleSummary(
     end
 
     if sim.u[1] isa SciMLBase.AbstractSciMLSolution
-        m, v = timeseries_point_meanvar(sim, t)
-        med = timeseries_point_median(sim, t)
-        qlow = timeseries_point_quantile(sim, quantiles[1], t)
-        qhigh = timeseries_point_quantile(sim, quantiles[2], t)
+        times = t
+        stats = [
+            _summary_statistics([sol(s) for sol in sim.u], sim.u[1].u[1], quantiles)
+                for s in times
+        ]
     else
-        m, v = timeseries_steps_meanvar(sim)
-        med = timeseries_steps_median(sim)
-        qlow = timeseries_steps_quantile(sim, quantiles[1])
-        qhigh = timeseries_steps_quantile(sim, quantiles[2])
+        times = sim.u[1].t
+        stats = [
+            _summary_statistics([sol.u[i] for sol in sim.u], sim.u[1].u[i], quantiles)
+                for i in 1:length(times)
+        ]
     end
+    # as in `timeseries_*_meanvar`, convert to the type of the first time point
+    m = DiffEqArray(
+        append!([first(stats)[1]], (s[1] for s in Iterators.drop(stats, 1))), times
+    )
+    v = DiffEqArray(
+        append!([first(stats)[2]], (s[2] for s in Iterators.drop(stats, 1))), times
+    )
+    med = DiffEqArray([s[3] for s in stats], times)
+    qlow = DiffEqArray([s[4] for s in stats], times)
+    qhigh = DiffEqArray([s[5] for s in stats], times)
 
     trajectories = length(sim.u)
     return EnsembleSummary{

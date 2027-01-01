@@ -250,6 +250,11 @@ function _checkinit_algebraic_rows(M)
     return any(rows) ? rows : nothing
 end
 
+function _checkinit_algebraic_rows(M::LinearAlgebra.Diagonal)
+    d = parent(M)
+    return any(iszero, d) ? convert(Vector{Bool}, map(iszero, d)) : nothing
+end
+
 """
     $(TYPEDSIGNATURES)
 

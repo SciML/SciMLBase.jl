@@ -1,4 +1,4 @@
-using Test, SciMLBase
+using Test, SciMLBase, JLArrays, LinearAlgebra
 import ArrayInterface
 import SparseArrays
 
@@ -25,7 +25,7 @@ struct CheckIntegrator <: SciMLBase.DEIntegrator{Nothing, false, Vector{Float64}
     opts::NamedTuple{()}
 end
 
-@testset "CheckInit with sparse mass matrices" begin
+@testset "CheckInit with sparse and diagonal mass matrices" begin
     u0 = [1.0, 1.0]
     integrator = CheckIntegrator(u0, nothing, 0.0, (;))
     function check(M, residual)
@@ -41,5 +41,14 @@ end
         @test check(M, [5.0, 0.0]) == (u0, nothing, true)
         @test_throws SciMLBase.CheckInitFailureError check(M, [5.0, 1.0])
         @test check(wrap(SparseArrays.spdiagm(ones(2))), [5.0, 1.0]) == (u0, nothing, true)
+    end
+    for device in (identity, jl)
+        # The mask of a sparse host diagonal must also reach a device residual.
+        for d in (device([1.0, 0.0]), SparseArrays.sparsevec([1], [1.0], 2))
+            M = Diagonal(d)
+            @test check(M, device([5.0, 0.0])) == (u0, nothing, true)
+            @test_throws SciMLBase.CheckInitFailureError check(M, device([5.0, 1.0]))
+        end
+        @test check(Diagonal(device([2.0, 3.0])), device([5.0, 1.0])) == (u0, nothing, true)
     end
 end

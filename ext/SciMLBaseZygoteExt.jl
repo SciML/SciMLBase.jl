@@ -9,7 +9,6 @@ using SciMLBase: SciMLBase, ODESolution, remake, ODEFunction,
 using SymbolicIndexingInterface: symbolic_type, NotSymbolic, ArraySymbolic, variable_index,
     is_observed, observed, parameter_values, state_values, current_time
 using RecursiveArrayTools: RecursiveArrayTools, recursivecopy, recursivefill!
-import SciMLStructures
 
 # SciML problem types are mutable structs, so Zygote routes their field-access
 # cotangents through the per-`Context` mutable-struct accumulator (`grad_mut`),
@@ -33,7 +32,8 @@ import SciMLStructures
     val = getfield(prob, f)
     function problem_literal_getfield_pullback(Δ)
         Zygote.accum_param(__context__, val, Δ) === nothing && return (nothing, nothing)
-        ((; Zygote.nt_nothing(prob)..., Zygote.pair(Val(f), Δ, prob)...), nothing)
+        name = f isa Integer ? fieldname(typeof(prob), f) : f
+        ((; Zygote.nt_nothing(prob)..., name => Δ), nothing)
     end
     val, problem_literal_getfield_pullback
 end
