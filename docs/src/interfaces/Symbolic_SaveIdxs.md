@@ -37,6 +37,13 @@ breaking symbolic queries.
   or saving the dependent states). Supporting observed `save_idxs` requires
   evaluating observed functions at save points and extending `SavedSubsystem`
   with an observed-column map; see SciML/DifferentialEquations.jl#1036.
+- A `NamedTuple` history that has no buffer for some numbered clock cannot be
+  matched to clocks by position. During replay, only clocks saved in full apply
+  their updates; partially saved and unsaved clocks are skipped even when
+  another clock is saved in full. Replay preserves the values of unsaved
+  parameters from the discrete parameter cache. Providers that omit or reorder
+  numbered clocks should declare matching `Symbol` clock keys or return a
+  collection whose `eachindex` lists the clock numbers.
 
 ## Solver-Author Flow
 
