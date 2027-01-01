@@ -22,66 +22,30 @@ using RecursiveArrayTools: AbstractVectorOfArray
 @non_differentiable SciMLBase.saved_position(::Any, ::Any)
 @non_differentiable SymbolicIndexingInterface.symbolic_container(::SciMLBase.SavedStateView)
 
-function _saved_unit_cotangent(values::AbstractArray, pos::Int, Δ)
-    if ismutable(values)
-        v = zero(values)
-        v[pos] = Δ
-        return v
-    end
-    buf = zeros(promote_type(eltype(values), typeof(Δ)), size(values))
-    buf[pos] = Δ
-    return ChainRulesCore.ProjectTo(values)(buf)
-end
-_saved_unit_cotangent(::Number, ::Int, Δ) = Δ
-
-function _project_cotangent_to_saved(values::Number, provider, Δu)
-    k = only(keys(provider.positions))
-    return Δu[k]
-end
-
-function _project_cotangent_to_saved(values::AbstractArray, provider, Δu)
-    buf = zeros(promote_type(eltype(values), eltype(Δu)), size(values))
-    for (orig_idx, saved_pos) in provider.positions
-        pos = provider.compact ? saved_pos : orig_idx
-        buf[pos] += Δu[orig_idx]
-    end
-    return ChainRulesCore.ProjectTo(values)(buf)
-end
-
-function ChainRulesCore.rrule(::typeof(getindex), u::SciMLBase.SavedStateView, i::Int)
+function ChainRulesCore.rrule(
+        config::ChainRulesCore.RuleConfig{>:ChainRulesCore.HasReverseMode},
+        ::typeof(getindex), u::SciMLBase.SavedStateView, i::Int
+    )
     pos = SciMLBase.saved_position(u.provider, i)
-    y = u.values[pos]
+    y, back = _saved_index_rule(config, u.values, pos)
     function saved_state_view_getindex_pullback(Δ)
-        Δu = ChainRulesCore.unthunk(Δ)
-        dvalues = Δu isa AbstractZero ? ChainRulesCore.ZeroTangent() :
-            _saved_unit_cotangent(u.values, pos, Δu)
-        du = ChainRulesCore.Tangent{typeof(u)}(; values = dvalues)
-        return (NoTangent(), du, NoTangent())
+        dv = ChainRulesCore.unthunk(back(Δ)[2])
+        return (NoTangent(), ChainRulesCore.Tangent{typeof(u)}(; values = dv), NoTangent())
     end
     return y, saved_state_view_getindex_pullback
 end
 
-function ChainRulesCore.rrule(
-        ::typeof(SciMLBase._saved_ad_state), provider, u, slot::Int, sol, is_sc_expr::Bool
-    )
-    y = SciMLBase._saved_ad_state(provider, u, slot, sol, is_sc_expr)
-    function saved_ad_state_pullback(Δ)
-        Δu = ChainRulesCore.unthunk(Δ)
-        δu = if Δu isa AbstractZero
-            ChainRulesCore.ZeroTangent()
-        elseif y isa SciMLBase.SavedStateView && Δu isa ChainRulesCore.Tangent
-            hasproperty(Δu, :values) ? ChainRulesCore.unthunk(Δu.values) :
-                ChainRulesCore.ZeroTangent()
-        else
-            _project_cotangent_to_saved(u, provider, Δu)
-        end
-        return (NoTangent(), NoTangent(), δu, NoTangent(), NoTangent(), NoTangent())
-    end
-    return y, saved_ad_state_pullback
-end
+_saved_index_rule(config, u, i) = rrule_via_ad(config, getindex, u, i)
+_saved_index_rule(config, u::Number, i) = (u[i], Δ -> (NoTangent(), Δ, NoTangent()))
 
-function _eval_saved_ad_observed(obsfn, provider, u, p, t, slot, sol, is_sc_expr)
-    return obsfn(SciMLBase._saved_ad_state(provider, u, slot, sol, is_sc_expr), p, t)
+function _saved_storage_cotangent(Δ, u, ss)
+    if Δ isa ChainRulesCore.Tangent
+        Δ = ChainRulesCore.unthunk(Δ.values)
+    end
+    Δ isa AbstractZero && return Δ
+    indices = SciMLBase.get_saved_state_idxs(ss)
+    u isa Number && return Δ[only(indices)]
+    return ChainRulesCore.ProjectTo(u)(reshape(Δ[indices], size(u)))
 end
 
 function ChainRulesCore.rrule(
@@ -94,58 +58,23 @@ function ChainRulesCore.rrule(
         j::Integer
     )
     function ODESolution_getindex_pullback(Δ)
-        ctx = SciMLBase._saved_ad_context(VA, sym, j)
-        du,
-            dp = if ctx !== nothing
-            if ctx.is_observed
-                grz = rrule_via_ad(
-                    config, _eval_saved_ad_observed, ctx.obsfn, ctx.provider,
-                    VA.u[j], VA.prob.p, VA.t[j], ctx.slot, VA, ctx.is_sc_expr
-                )[2](Δ)
-                du_j = ChainRulesCore.unthunk(grz[4])
-                if du_j isa AbstractZero
-                    du_j = zero(VA.u[j])
-                end
-                du = [k == j ? du_j : zero(VA.u[1]) for k in 1:length(VA.u)]
-                dp = ChainRulesCore.unthunk(grz[5])
-                if dp isa AbstractZero
-                    dp = zero_tangent(parameter_values(VA.prob))
-                end
-                du, dp
+        u, p, t = VA.u[j], VA.prob.p, VA.t[j]
+        i, state, ss = SciMLBase._saved_ad_context(VA, sym, j)
+        if i === nothing
+            if ss !== nothing
+                obs = SymbolicIndexingInterface.observed(VA, sym)
+                _, du_j, dp = rrule_via_ad(config, obs, state, p, t)[2](Δ)
+                du_j = _saved_storage_cotangent(ChainRulesCore.unthunk(du_j), u, ss)
             else
-                i = ctx.index
-                du = if VA.u[1] isa Number
-                    [
-                        m == j ? (i == 1 ? Δ : zero(VA.u[1])) : zero(VA.u[1])
-                            for m in 1:length(VA.u)
-                    ]
-                else
-                    [
-                        m == j ? _saved_unit_cotangent(VA.u[j], i, Δ) : zero(VA.u[1])
-                            for m in 1:length(VA.u)
-                    ]
-                end
-                du, zero_tangent(VA.prob.p)
+                _, _, du_j, dp, _ = rrule_via_ad(config, getobserved(VA), sym, u, p, t)[2](Δ)
             end
         else
-            i = symbolic_type(sym) != NotSymbolic() ? variable_index(VA, sym) : sym
-            if i === nothing
-                getter = getobserved(VA)
-                grz = rrule_via_ad(config, getter, sym, VA.u[j], VA.prob.p, VA.t[j])[2](Δ)
-                du = [k == j ? grz[3] : zero(VA.u[1]) for k in 1:length(VA.u)]
-                dp = grz[4] # pullback for p
-                if dp == NoTangent()
-                    dp = zero_tangent(parameter_values(VA.prob))
-                end
-                du, dp
-            else
-                du = [
-                    m == j ? [i == k ? Δ : zero(VA.u[1][1]) for k in 1:length(VA.u[1])] :
-                        zero(VA.u[1]) for m in 1:length(VA.u)
-                ]
-                du, zero_tangent(VA.prob.p)
-            end
+            du_j = _saved_index_rule(config, u, i)[2](Δ)[2]
+            dp = NoTangent()
         end
+        du_j, dp = ChainRulesCore.unthunk(du_j), ChainRulesCore.unthunk(dp)
+        du = [k == j && !(du_j isa AbstractZero) ? du_j : zero(VA.u[k]) for k in eachindex(VA.u)]
+        dp isa AbstractZero && (dp = zero_tangent(parameter_values(VA.prob)))
         # `remake` cannot consume a `Tangent` over the despecialized container, so
         # reduce the cotangent to the wrapped parameter object first.
         if dp isa ChainRulesCore.Tangent{<:SciMLBase.DespecializedParameters}
