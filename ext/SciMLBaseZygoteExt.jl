@@ -59,11 +59,16 @@ function _solution_cotangent_container(
     )
 end
 
+function _nothing_fields(x)
+    names = fieldnames(typeof(x))
+    return NamedTuple{names}(ntuple(_ -> nothing, fieldcount(typeof(x))))
+end
+
 function _structural_solution_cotangent(sol::ODESolution)
     prob = (;
-        Zygote.nt_nothing(sol.prob)..., p = sol.prob.p, u0 = sol.prob.u0,
+        _nothing_fields(sol.prob)..., p = sol.prob.p, u0 = sol.prob.u0,
     )
-    return (; Zygote.nt_nothing(sol)..., u = sol.u, prob = prob)
+    return (; _nothing_fields(sol)..., u = sol.u, prob = prob)
 end
 
 function _merge_solution_cotangents(x::ODESolution, y::ODESolution)
