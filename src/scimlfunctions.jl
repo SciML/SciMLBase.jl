@@ -2975,21 +2975,19 @@ function (f::ODEFunction)(u, p::DespecializedParameters, t)
     return invoke_with_despecialized_parameters(f, (u, p, t), p, Val(2))
 end
 
-@static if isdefined(SciMLOperators, :isv1)
-    function (f::ODEFunction)(du, u, p, t)
-        if f.f isa AbstractSciMLOperator
-            f.f(du, u, u, p, t)
-        else
-            f.f(du, u, p, t)
-        end
+function (f::ODEFunction)(du, u, p, t)
+    return if f.f isa AbstractSciMLOperator
+        f.f(du, u, u, p, t)
+    else
+        f.f(du, u, p, t)
     end
+end
 
-    function (f::ODEFunction)(u, p, t)
-        if f.f isa AbstractSciMLOperator
-            f.f(u, u, p, t)
-        else
-            f.f(u, p, t)
-        end
+function (f::ODEFunction)(u, p, t)
+    return if f.f isa AbstractSciMLOperator
+        f.f(u, u, p, t)
+    else
+        f.f(u, p, t)
     end
 end
 
@@ -3091,21 +3089,19 @@ end
 
 (f::SDEFunction)(args...) = invoke_with_despecialized_parameters(f.f, args)
 
-@static if isdefined(SciMLOperators, :isv1)
-    function (f::SDEFunction)(du, u, p, t)
-        if f.f isa AbstractSciMLOperator
-            invoke_with_despecialized_parameters(f.f, (du, u, u, p, t))
-        else
-            invoke_with_despecialized_parameters(f.f, (du, u, p, t))
-        end
+function (f::SDEFunction)(du, u, p, t)
+    return if f.f isa AbstractSciMLOperator
+        invoke_with_despecialized_parameters(f.f, (du, u, u, p, t))
+    else
+        invoke_with_despecialized_parameters(f.f, (du, u, p, t))
     end
+end
 
-    function (f::SDEFunction)(u, p, t)
-        if f.f isa AbstractSciMLOperator
-            invoke_with_despecialized_parameters(f.f, (u, u, p, t))
-        else
-            invoke_with_despecialized_parameters(f.f, (u, p, t))
-        end
+function (f::SDEFunction)(u, p, t)
+    return if f.f isa AbstractSciMLOperator
+        invoke_with_despecialized_parameters(f.f, (u, u, p, t))
+    else
+        invoke_with_despecialized_parameters(f.f, (u, p, t))
     end
 end
 
@@ -5733,8 +5729,6 @@ __has_controljac_prototype(f) = hasfield(typeof(f), :controljac_prototype)
 __has_sparsity(f) = hasfield(typeof(f), :sparsity)
 __has_mass_matrix(f) = hasfield(typeof(f), :mass_matrix)
 __has_syms(f) = hasfield(typeof(f), :syms)
-__has_indepsym(f) = hasfield(typeof(f), :indepsym)
-__has_paramsyms(f) = hasfield(typeof(f), :paramsyms)
 __has_observed(f) = hasfield(typeof(f), :observed)
 __has_analytic(f) = hasfield(typeof(f), :analytic)
 __has_colorvec(f) = hasfield(typeof(f), :colorvec)
@@ -5766,8 +5760,6 @@ __has_equality(f) = hasfield(typeof(f), :equality)
 __has_inequality(f) = hasfield(typeof(f), :inequality)
 __has_f_prototype(f) = hasfield(typeof(f), :f_prototype)
 
-# compatibility
-has_invW(f::AbstractSciMLFunction) = false
 """
     has_analytic(f::AbstractSciMLFunction)
 
@@ -5884,16 +5876,6 @@ end
 function has_initializeprob(f::AbstractSciMLFunction)
     return __has_initializeprob(f) && f.initialization_data.initializeprob !== nothing
 end
-function has_update_initializeprob!(f::AbstractSciMLFunction)
-    return __has_update_initializeprob!(f) &&
-        f.initialization_data.update_initializeprob! !== nothing
-end
-function has_initializeprobmap(f::AbstractSciMLFunction)
-    return __has_initializeprobmap(f) && f.initialization_data.initializeprobmap !== nothing
-end
-function has_initializeprobpmap(f::AbstractSciMLFunction)
-    return __has_initializeprobpmap(f) && f.initialization_data.initializeprobpmap !== nothing
-end
 """
     has_initialization_data(f)
 
@@ -5906,29 +5888,11 @@ functions. Solvers should query this trait before using those hooks.
 function has_initialization_data(f)
     return __has_initialization_data(f) && f.initialization_data !== nothing
 end
-has_polynomialize(f) = __has_polynomialize(f) && f.polynomialize !== nothing
-has_unpolynomialize(f) = __has_unpolynomialize(f) && f.unpolynomialize !== nothing
-has_denominator(f) = __has_denominator(f) && f.denominator !== nothing
-
 function has_syms(f::AbstractSciMLFunction)
     return if __has_syms(f)
         f.syms !== nothing
     else
         !isempty(variable_symbols(f))
-    end
-end
-function has_indepsym(f::AbstractSciMLFunction)
-    return if __has_indepsym(f)
-        f.indepsym !== nothing
-    else
-        !isempty(independent_variable_symbols(f))
-    end
-end
-function has_paramsyms(f::AbstractSciMLFunction)
-    return if __has_paramsyms(f)
-        f.paramsyms !== nothing
-    else
-        !isempty(parameter_symbols(f))
     end
 end
 """
