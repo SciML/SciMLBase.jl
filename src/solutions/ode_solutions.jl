@@ -773,38 +773,6 @@ function solution_slice(sol::ODESolution{T, N}, I) where {T, N}
     return @set sol.dense = false
 end
 
-mask_discretes(::Nothing, _, _...) = nothing
-
-function mask_discretes(
-        discretes::ParameterTimeseriesCollection, new_t, ::Union{Int, CartesianIndex}
-    )
-    masked_discretes = map(discretes) do disc
-        i = searchsortedlast(disc.t, new_t)
-        disc[i:i]
-    end
-    return ParameterTimeseriesCollection(masked_discretes, parameter_values(discretes))
-end
-
-function mask_discretes(discretes::ParameterTimeseriesCollection, new_t, ::AbstractRange)
-    mint, maxt = extrema(new_t)
-    masked_discretes = map(discretes) do disc
-        mini = searchsortedfirst(disc.t, mint)
-        maxi = searchsortedlast(disc.t, maxt)
-        disc[mini:maxi]
-    end
-    return ParameterTimeseriesCollection(masked_discretes, parameter_values(discretes))
-end
-
-function mask_discretes(discretes::ParameterTimeseriesCollection, new_t, _)
-    masked_discretes = map(discretes) do disc
-        idxs = map(new_t) do t
-            searchsortedlast(disc.t, t)
-        end
-        disc[idxs]
-    end
-    return ParameterTimeseriesCollection(masked_discretes, parameter_values(discretes))
-end
-
 function sensitivity_solution(sol::ODESolution, u, t)
     T = eltype(eltype(u))
 
