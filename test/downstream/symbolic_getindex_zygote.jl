@@ -318,3 +318,118 @@ SymbolicIndexingInterface.get_all_timeseries_indexes(::_SlotZygoteSys3, sym) =
     )
     @test_throws ArgumentError Zygote.withgradient(s -> s[:obs, 2], sol_omit)
 end
+
+const _UNPROJ_EXPR_PONLY = :(2 * p)
+const _UNPROJ_EXPR_STATE = :(2 * p * x)
+
+struct _ResolvedObsSys end
+SymbolicIndexingInterface.symbolic_container(::_ResolvedObsSys) =
+    SymbolicIndexingInterface.SymbolCache([:x, :y], [:p], :t)
+SymbolicIndexingInterface.is_observed(::_ResolvedObsSys, sym) =
+    sym === :ponly || sym === :state_dep || sym == _UNPROJ_EXPR_PONLY || sym == _UNPROJ_EXPR_STATE
+function Base.getproperty(::_ResolvedObsSys, sym::Symbol)
+    sym === :ponly && return _UNPROJ_EXPR_PONLY
+    sym === :state_dep && return _UNPROJ_EXPR_STATE
+    throw(ArgumentError("Unknown observation $sym"))
+end
+SymbolicIndexingInterface.get_all_timeseries_indexes(::_ResolvedObsSys, sym) =
+    Set([SymbolicIndexingInterface.ContinuousTimeseries()])
+
+@testset "Unprojected resolved-symbol observed gradients" begin
+    # Evaluate resolved expressions only; an unresolved raw Symbol takes a
+    # distinct wrong-sign branch so bypassing SII.observed fails visibly.
+    function eval_obs(sym, u, p, t)
+        if sym == _UNPROJ_EXPR_PONLY
+            return 2.0 * p[1]
+        elseif sym == _UNPROJ_EXPR_STATE
+            return 2.0 * p[1] * u[1]
+        else
+            return -5.0 * p[1] * u[1]
+        end
+    end
+    fn = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = _ResolvedObsSys(), observed = eval_obs)
+    prob = ODEProblem(fn, [2.0, 9.0], (0.0, 1.0), [7.0])
+    sol = SciMLBase.build_solution(prob, nothing, [0.0, 1.0], [[2.0, 9.0], [5.0, 4.0]])
+
+    # Unprojected parameter-only observed (symbol and direct Expr)
+    for (q, du_exp, dp_exp, val_exp) in (
+            (:ponly, [0.0, 0.0], [2.0], 14.0),
+            (_UNPROJ_EXPR_PONLY, [0.0, 0.0], [2.0], 14.0),
+            (:state_dep, [14.0, 0.0], [10.0], 70.0),
+            (_UNPROJ_EXPR_STATE, [14.0, 0.0], [10.0], 70.0),
+        )
+        du_fd = ForwardDiff.gradient(
+            u2 -> SciMLBase.build_solution(
+                prob, nothing, [0.0, 1.0], [oftype(u2, [2.0, 9.0]), u2]
+            )[q, 2],
+            [5.0, 4.0]
+        )
+        dp_fd = ForwardDiff.gradient(
+            pv -> SciMLBase.build_solution(
+                remake(prob; p = pv), nothing, [0.0, 1.0], [[2.0, 9.0], [5.0, 4.0]]
+            )[q, 2],
+            [7.0]
+        )
+        @test du_fd == du_exp
+        @test dp_fd == dp_exp
+        zg = Zygote.withgradient(s -> s[q, 2], sol)
+        @test zg.val == val_exp
+        @test zg.grad[1].u == [[0.0, 0.0], du_exp]
+        @test zg.grad[1].prob.p == dp_exp
+    end
+
+    # Projected controls (symbol and direct Expr)
+    _, ss_proj = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [:x])
+    sol_proj = SciMLBase.build_solution(
+        prob, nothing, [0.0, 1.0], [[2.0], [5.0]]; saved_subsystem = ss_proj
+    )
+    zg_pp = Zygote.withgradient(s -> s[:ponly, 2], sol_proj)
+    @test zg_pp.val == 14.0
+    @test zg_pp.grad[1].u == [[0.0], [0.0]]
+    @test zg_pp.grad[1].prob.p == [2.0]
+    zg_pe = Zygote.withgradient(s -> s[_UNPROJ_EXPR_PONLY, 2], sol_proj)
+    @test zg_pe.val == 14.0
+    @test zg_pe.grad[1].u == [[0.0], [0.0]]
+    @test zg_pe.grad[1].prob.p == [2.0]
+    zg_ps = Zygote.withgradient(s -> s[:state_dep, 2], sol_proj)
+    @test zg_ps.val == 70.0
+    @test zg_ps.grad[1].u == [[0.0], [14.0]]
+    @test zg_ps.grad[1].prob.p == [10.0]
+
+    # Full-reordered SavedSubsystem control
+    ss_fr = SciMLBase.SavedSubsystem(prob, prob.p, [2, 1])
+    sol_fr = SciMLBase.build_solution(
+        prob, nothing, [0.0, 1.0], [[9.0, 2.0], [4.0, 5.0]]; saved_subsystem = ss_fr
+    )
+    zg_frp = Zygote.withgradient(s -> s[:ponly, 2], sol_fr)
+    @test zg_frp.val == 14.0
+    @test zg_frp.grad[1].u == [[0.0, 0.0], [0.0, 0.0]]
+    @test zg_frp.grad[1].prob.p == [2.0]
+    zg_frs = Zygote.withgradient(s -> s[:state_dep, 2], sol_fr)
+    @test zg_frs.val == 70.0
+    @test zg_frs.grad[1].u == [[0.0, 0.0], [0.0, 14.0]]
+    @test zg_frs.grad[1].prob.p == [10.0]
+
+    # DespecializedParameters control on unprojected resolved-symbol pullback
+    dprob = ODEProblem(fn, [2.0, 9.0], (0.0, 1.0), SciMLBase.DespecializedParameters([7.0]))
+    dsol = SciMLBase.build_solution(dprob, nothing, [0.0, 1.0], [[2.0, 9.0], [5.0, 4.0]])
+    zg_dp = Zygote.withgradient(s -> s[:ponly, 2], dsol)
+    @test zg_dp.val == 14.0
+    @test zg_dp.grad[1].u == [[0.0, 0.0], [0.0, 0.0]]
+    @test zg_dp.grad[1].prob.p == [2.0]
+    zg_ds = Zygote.withgradient(s -> s[:state_dep, 2], dsol)
+    @test zg_ds.val == 70.0
+    @test zg_ds.grad[1].u == [[0.0, 0.0], [14.0, 0.0]]
+    @test zg_ds.grad[1].prob.p == [10.0]
+
+    # Non-observed state and integer indexing controls (is_observed == false)
+    @test !SymbolicIndexingInterface.is_observed(sol, :x)
+    zg_st = Zygote.withgradient(s -> s[:x, 2], sol)
+    @test zg_st.val == 5.0
+    @test zg_st.grad[1].u == [[0.0, 0.0], [1.0, 0.0]]
+    @test zg_st.grad[1].prob.p == [0.0]
+    zg_int = Zygote.withgradient(s -> s[1, 2], sol)
+    @test zg_int.val == 5.0
+    @test zg_int.grad[1].u == [[0.0, 0.0], [1.0, 0.0]]
+    @test zg_int.grad[1].prob.p == [0.0]
+end

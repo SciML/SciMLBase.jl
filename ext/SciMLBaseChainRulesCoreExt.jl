@@ -61,10 +61,12 @@ function ChainRulesCore.rrule(
         u, p, t = VA.u[j], VA.prob.p, VA.t[j]
         i, state, ss = SciMLBase._saved_ad_context(VA, sym, j)
         if i === nothing
-            if ss !== nothing
+            if ss !== nothing || SymbolicIndexingInterface.is_observed(VA, sym)
                 obs = SymbolicIndexingInterface.observed(VA, sym)
                 _, du_j, dp = rrule_via_ad(config, obs, state, p, t)[2](Δ)
-                du_j = _saved_storage_cotangent(ChainRulesCore.unthunk(du_j), u, ss)
+                if ss !== nothing
+                    du_j = _saved_storage_cotangent(ChainRulesCore.unthunk(du_j), u, ss)
+                end
             else
                 _, _, du_j, dp, _ = rrule_via_ad(config, getobserved(VA), sym, u, p, t)[2](Δ)
             end
