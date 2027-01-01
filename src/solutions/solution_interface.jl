@@ -143,6 +143,14 @@ on a solution with a [`SavedSubsystem`](@ref). Return `nothing` for interpolatio
 or other states without a saved index. Combine this with
 `SymbolicIndexingInterface.symbolic_container(u)` to distinguish saved samples
 that share the same time and state.
+
+!!! warning "Reverse-mode AD limitation"
+    Callbacks that depend on `saved_slot(u)` or
+    `SymbolicIndexingInterface.symbolic_container(u)` are supported for primal
+    evaluation and `ForwardDiff`. Existing `ODESolution` reverse-mode rules
+    (`ChainRulesCore`/`Zygote`) on `sol[sym, j]` currently differentiate the raw
+    saved state without the projected view or slot context, so they can produce
+    incorrect gradients for slot-dependent or originating-solution callbacks.
 """
 saved_slot(_) = nothing
 
@@ -272,37 +280,10 @@ end
 _saved_observed_args(provider, u) = (u, nothing, provider.sol)
 _saved_observed_args(provider, u::SavedSlotValue) = (u.values, u.slot, u.sol)
 
-function _saved_observed_callable(provider::SavedSymbolProvider, sym)
-    return SymbolicIndexingInterface.observed(provider.sol, sym),
-        saved_observed_state(provider, sym)
-end
-
 function SymbolicIndexingInterface.observed(provider::SavedSymbolProvider, sym)
-    f, project = _saved_observed_callable(provider, sym)
+    f = SymbolicIndexingInterface.observed(provider.sol, sym)
+    project = saved_observed_state(provider, sym)
     return (u, args...) -> f(project(_saved_observed_args(provider, u)...), args...)
-end
-
-function _saved_ad_context(sol, sym, j)
-    provider = saved_symbol_provider(sol, true)
-    i = if symbolic_type(sym) === NotSymbolic()
-        sym isa Union{Tuple, AbstractArray} &&
-            any(x -> symbolic_type(x) !== NotSymbolic(), sym) ? nothing : sym
-    else
-        variable_index(provider, sym)
-    end
-    p = parameter_values(sol)
-    t = current_time(sol, j)
-    if i === nothing && is_observed(sol, sym)
-        obs_provider = saved_symbol_provider(sol, false)
-        if obs_provider isa SavedSymbolProvider
-            obs, project = _saved_observed_callable(obs_provider, sym)
-            slotval = state_values(SavedObservationProvider(sol), j)
-            state = project(_saved_observed_args(obs_provider, slotval)...)
-            return i, obs, state, p, t, get_saved_subsystem(sol)
-        end
-        return i, SymbolicIndexingInterface.observed(sol, sym), state_values(sol, j), p, t, nothing
-    end
-    return i, nothing, sol.u[j], p, t, nothing
 end
 
 function SymbolicIndexingInterface.getsym(sol::AbstractTimeseriesSolution, sym; kwargs...)
