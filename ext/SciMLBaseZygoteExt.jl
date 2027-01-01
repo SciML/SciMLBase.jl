@@ -166,14 +166,6 @@ function obs_grads(VA, sym, obs_idx, Δ)
     return back(Δobs)
 end
 
-function obs_grads2(VA::SciMLBase.NonlinearSolution, sym, obs_idx, Δ)
-    y, back = Zygote.pullback(VA) do sol
-        getindex.(Ref(sol), sym[obs_idx])
-    end
-    Δobs = Δ[obs_idx, :]
-    return back(Δobs)
-end
-
 function obs_grads(VA, sym, ::Nothing, Δ)
     return Zygote.nt_nothing(VA)
 end
