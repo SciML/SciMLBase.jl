@@ -649,3 +649,281 @@ end
     @test length(seen_sols) == 3
     @test all(s -> s === sol2, seen_sols)
 end
+
+struct SlotMixedSystem end
+SymbolicIndexingInterface.symbolic_container(::SlotMixedSystem) =
+    SymbolCache([:x, :y], [:d], :t; timeseries_parameters = Dict(:d => ParameterTimeseriesIndex(1, 1)))
+SymbolicIndexingInterface.is_observed(::SlotMixedSystem, sym) = sym === :xd
+Base.getproperty(::SlotMixedSystem, sym::Symbol) =
+    sym === :xd ? :(x + d) : throw(ArgumentError("Unknown observation $sym"))
+function SymbolicIndexingInterface.get_all_timeseries_indexes(::SlotMixedSystem, sym::Symbol)
+    sym === :d && return Set([1])
+    sym === :xd && return Set([SymbolicIndexingInterface.ContinuousTimeseries(), 1])
+    return Set([SymbolicIndexingInterface.ContinuousTimeseries()])
+end
+function SciMLBase.create_parameter_timeseries_collection(::SlotMixedSystem, p, tspan)
+    return ParameterTimeseriesCollection((DiffEqArray([Float64[p[1]]], [Float64(first(tspan))]),), copy(p))
+end
+function SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
+        ::SlotMixedSystem, params::Vector{Float64}, update::Pair
+    )
+    params[1] = only(last(update))
+    return params
+end
+
+mutable struct CountingDespecializedParams{P}
+    params::P
+    calls::Int
+end
+function SymbolicIndexingInterface.with_concrete_parameters(
+        f, p::CountingDespecializedParams, args...
+    )
+    p.calls += 1
+    return f(p.params, args...)
+end
+
+@testset "saved_slot exposes saved timeseries index on projected views" begin
+    @test SciMLBase.saved_slot([1.0, 2.0]) === nothing
+    @test (@inferred SciMLBase.saved_slot([1.0, 2.0])) === nothing
+
+    seen = Tuple{Union{Nothing, Int}, Any, Float64, Float64}[]
+    inferred_slots = Bool[]
+    function obs(expr::Expr, u, p, t)
+        s = SciMLBase.saved_slot(u)
+        push!(inferred_slots, Base.return_types(SciMLBase.saved_slot, (typeof(u),)) in ([Int], [Nothing]))
+        val = expr == :(2 * y) ? u[2] : u[1]
+        push!(seen, (s, SymbolicIndexingInterface.symbolic_container(u), val, t))
+        return 2 * val + t
+    end
+    f = ODEFunction((u, p, t) -> [2.0, -3.0]; sys = SavedObservations(), observed = obs)
+    ts = [0.0, 1.0, 1.0, 2.0]
+    us = [[1.0], [3.0], [3.0], [5.0]]
+    prob = ODEProblem(f, [1.0, 9.0], (0.0, 2.0))
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [:x])
+    sol = SciMLBase.build_solution(
+        prob, nothing, ts, us;
+        saved_subsystem = ss, interp = SciMLBase.LinearInterpolation(ts, us),
+    )
+
+    @test SymbolicIndexingInterface.state_values(sol, 2) isa Vector{Float64}
+
+    # Whole series and colon
+    empty!(seen)
+    empty!(inferred_slots)
+    @test sol[:twice_x] == [2.0, 7.0, 7.0, 12.0]
+    @test getindex.(seen, 1) == [1, 2, 3, 4]
+    @test all(x -> x[2] === sol, seen)
+    @test all(inferred_slots)
+
+    empty!(seen)
+    @test sol[:twice_x, :] == [2.0, 7.0, 7.0, 12.0]
+    @test getindex.(seen, 1) == [1, 2, 3, 4]
+
+    # Identical (state, time) duplicate boundary slots
+    empty!(seen)
+    @test sol[:twice_x, 2] == 7.0
+    @test sol[:twice_x, 3] == 7.0
+    @test getindex.(seen, 1) == [2, 3]
+    @test seen[1][3:4] == seen[2][3:4] == (3.0, 1.0)
+
+    # CartesianIndex
+    empty!(seen)
+    @test sol[:twice_x, CartesianIndex(3)] == 7.0
+    @test getindex.(seen, 1) == [3]
+
+    # Reversed/duplicate integer vector, range, boolean mask
+    empty!(seen)
+    @test sol[:twice_x, [4, 3, 2, 1, 3]] == [12.0, 7.0, 7.0, 2.0, 7.0]
+    @test getindex.(seen, 1) == [4, 3, 2, 1, 3]
+
+    empty!(seen)
+    @test sol[:twice_x, 2:3] == [7.0, 7.0]
+    @test getindex.(seen, 1) == [2, 3]
+
+    empty!(seen)
+    @test sol[:twice_x, BitVector([false, true, true, false])] == [7.0, 7.0]
+    @test getindex.(seen, 1) == [2, 3]
+
+    # Mixed observed getters (tuple, named tuple via getsym)
+    empty!(seen)
+    @test sol[(:x, :twice_x), [3, 2]] == [(3.0, 7.0), (3.0, 7.0)]
+    @test getindex.(seen, 1) == [3, 2]
+
+    empty!(seen)
+    @test sol[(:x, :twice_x), 3] == (3.0, 7.0)
+    @test getindex.(seen, 1) == [3]
+
+    empty!(seen)
+    @test SymbolicIndexingInterface.getsym(sol, (a = :x, b = :twice_x))(sol, [3, 2]) ==
+        [(a = 3.0, b = 7.0), (a = 3.0, b = 7.0)]
+    @test getindex.(seen, 1) == [3, 2]
+
+    # Non-saved / interpolated queries return nothing (and infer Nothing)
+    empty!(seen)
+    empty!(inferred_slots)
+    @test sol(1.0; idxs = :twice_x) == 7.0
+    @test sol([0.5, 1.0]; idxs = :twice_x).u == [4.5, 7.0]
+    @test SymbolicIndexingInterface.getsym(sol, :twice_x)(
+        SymbolicIndexingInterface.ProblemState(; u = [3.0, 9.0], p = SciMLBase.NullParameters(), t = 1.0)
+    ) == 7.0
+    @test all(x -> x[1] === nothing, seen)
+    @test all(inferred_slots)
+
+    # SymbolCache Expr observer with full-state compact=false receives plain Vector
+    full_types = DataType[]
+    function obs_typed(::Expr, u::Vector{Float64}, p, t)
+        push!(full_types, typeof(u))
+        return 2 * u[1] + t
+    end
+    f_full = ODEFunction((u, p, t) -> [2.0, -3.0]; sys = SavedObservations(), observed = obs_typed)
+    prob_full = ODEProblem(f_full, [1.0, 9.0], (0.0, 2.0))
+    ss_perm = SciMLBase.SavedSubsystem(prob_full, prob_full.p, [2, 1])
+    sol_perm = SciMLBase.build_solution(
+        prob_full, nothing, [0.0, 1.0], [[9.0, 1.0], [6.0, 3.0]]; saved_subsystem = ss_perm
+    )
+    @test sol_perm[:twice_x] == [2.0, 7.0]
+    @test sol_perm[:twice_x, 2] == 7.0
+    @test !isempty(full_types) && all(T -> T === Vector{Float64}, full_types)
+
+    # Non-observed getters on partial SavedSubsystem are not wrapped in SavedSolutionGetter
+    g_x = SymbolicIndexingInterface.getsym(sol, :x)
+    g_x_inb = SymbolicIndexingInterface.getsym(sol, :x; inbounds = true)
+    g_t = SymbolicIndexingInterface.getsym(sol, :t)
+    @test !(g_x isa SciMLBase.SavedSolutionGetter)
+    @test !(g_x_inb isa SciMLBase.SavedSolutionGetter)
+    @test !(g_t isa SciMLBase.SavedSolutionGetter)
+    @test g_x(sol) == [1.0, 3.0, 3.0, 5.0]
+    @test g_x(sol, 2) == 3.0
+    @test g_x_inb(sol, 2) == 3.0
+    @test g_t(sol) == ts
+
+    # Reused observed getter called inside a callback / NotTimeseries provider sees nothing
+    g_obs = SymbolicIndexingInterface.getsym(sol, :twice_x)
+    @test g_obs isa SciMLBase.SavedSolutionGetter
+    empty!(seen)
+    @test g_obs(
+        SymbolicIndexingInterface.ProblemState(; u = [3.0, 9.0], p = SciMLBase.NullParameters(), t = 1.0)
+    ) == 7.0
+    @test seen[end][1] === nothing
+
+    # Omitted state reads throw ArgumentError on whole, scalar, and selected queries
+    @test_throws ArgumentError sol[:y]
+    @test_throws ArgumentError sol[:twice_y]
+    @test_throws ArgumentError sol[:twice_y, 2]
+    @test_throws ArgumentError sol[:twice_y, [2, 3]]
+
+    # Mixed continuous + discrete parameter timeseries (IndexerMixedTimeseries)
+    seen_mixed = Tuple{Union{Nothing, Int}, Float64, Float64}[]
+    mix_obs = (sym, u, p, t) -> begin
+        push!(seen_mixed, (SciMLBase.saved_slot(u), Float64(u[1]), Float64(t)))
+        return u[1] + p[1]
+    end
+    f_mix = ODEFunction((u, p, t) -> [1.0, 0.0]; sys = SlotMixedSystem(), observed = mix_obs)
+    prob_mix = ODEProblem(f_mix, [0.0, 0.0], (0.0, 2.0), [10.0])
+    _, ss_mix = SciMLBase.get_save_idxs_and_saved_subsystem(prob_mix, [:x, :d])
+    sol_mix = SciMLBase.build_solution(prob_mix, nothing, ts, us; saved_subsystem = ss_mix)
+    SciMLBase.save_discretes!(sol_mix, 0.0, [10.0], 1)
+    SciMLBase.save_discretes!(sol_mix, 1.0, [20.0], 1)
+    SciMLBase.save_discretes!(sol_mix, 2.0, [30.0], 1)
+    g_d_sol = SymbolicIndexingInterface.getsym(sol_mix, :d)
+    @test !(g_d_sol isa SciMLBase.SavedSolutionGetter)
+    g_d_prob = SymbolicIndexingInterface.getsym(prob_mix, :d)
+    buf_d = zeros(2)
+    @test g_d_prob(buf_d, sol_mix, 3:4) === buf_d
+    @test buf_d == [20.0, 30.0]
+    @test sol_mix[:xd] == [11.0, 23.0, 23.0, 35.0]
+    @test getindex.(seen_mixed, 1) == [1, 2, 3, 4]
+    empty!(seen_mixed)
+    @test sol_mix[:xd, [3, 2]] == [23.0, 23.0]
+    @test getindex.(seen_mixed, 1) == [3, 2]
+
+    # Scalar saved state values exercise SavedSlotScalar getindex and slot forwarding
+    us_scalar = [1.0, 3.0, 3.0, 5.0]
+    ss_scalar = SciMLBase.SavedSubsystem(prob, prob.p, 1)
+    sol_s = SciMLBase.build_solution(prob, nothing, ts, us_scalar; saved_subsystem = ss_scalar)
+    empty!(seen)
+    @test sol_s[(:x, :twice_x), [3, 2]] == [(3.0, 7.0), (3.0, 7.0)]
+    @test getindex.(seen, 1) == [3, 2]
+
+    # Zero saved states with scalar u0 rejects omitted reads cleanly
+    f_scalar = ODEFunction((u, p, t) -> 1.0; sys = SavedObservations(), observed = obs)
+    prob_scalar = ODEProblem(f_scalar, 1.0, (0.0, 2.0))
+    _, ss_empty = SciMLBase.get_save_idxs_and_saved_subsystem(prob_scalar, Int[])
+    sol_scalar = SciMLBase.build_solution(
+        prob_scalar, nothing, [0.0, 1.0, 1.0], [Float64[], Float64[], Float64[]];
+        saved_subsystem = ss_empty,
+    )
+    @test_throws ArgumentError sol_scalar[:twice_x, 2]
+
+    # Array-state read inside a mixed getter returns unwrapped Vector{Float64}
+    empty!(seen)
+    res_arr = sol[([1], :twice_x), [3, 2]]
+    @test res_arr == [([3.0], 7.0), ([3.0], 7.0)]
+    @test all(r -> r[1] isa Vector{Float64}, res_arr)
+    @test getindex.(seen, 1) == [3, 2]
+
+    # Non-materialization on larger solution: scalar/small selection calls obs only for selected slots
+    n_big = 200
+    ts_big = collect(range(0.0, 1.0; length = n_big))
+    us_big = [[Float64(i)] for i in 1:n_big]
+    sol_big = SciMLBase.build_solution(prob, nothing, ts_big, us_big; saved_subsystem = ss)
+    empty!(seen)
+    @test sol_big[:twice_x, 2] == 2 * 2.0 + ts_big[2]
+    @test length(seen) == 1
+    @test seen[1][1] == 2
+    empty!(seen)
+    @test sol_big[:twice_x, [3, 2]] == [2 * 3.0 + ts_big[3], 2 * 2.0 + ts_big[2]]
+    @test length(seen) == 2
+    @test getindex.(seen, 1) == [3, 2]
+
+    # Partial-state SymbolCache Expr passes plain unwrapped Vector{Float64}
+    part_types = DataType[]
+    f_sc = ODEFunction(
+        (u, p, t) -> [2.0, -3.0];
+        sys = SymbolCache([:x, :y], [], :t),
+        observed = (expr, u, p, t) -> begin
+            push!(part_types, typeof(u))
+            return 2 * u[1] + t
+        end,
+    )
+    prob_sc = ODEProblem(f_sc, [1.0, 9.0], (0.0, 2.0))
+    _, ss_sc = SciMLBase.get_save_idxs_and_saved_subsystem(prob_sc, [:x])
+    sol_sc = SciMLBase.build_solution(prob_sc, nothing, ts, us; saved_subsystem = ss_sc)
+    @test sol_sc[:(2x + t)] == [2.0, 7.0, 7.0, 12.0]
+    @test sol_sc[:(2x + t), 3] == 7.0
+    @test !isempty(part_types) && all(T -> T === Vector{Float64}, part_types)
+
+    # Full-state SavedSubsystem does not wrap getsym in SavedSolutionGetter
+    ss_all = SciMLBase.SavedSubsystem(prob_full, prob_full.p, [1, 2])
+    sol_all = SciMLBase.build_solution(
+        prob_full, nothing, [0.0, 1.0], [[1.0, 9.0], [3.0, 6.0]]; saved_subsystem = ss_all
+    )
+    @test !(SymbolicIndexingInterface.getsym(sol_all, :twice_x) isa SciMLBase.SavedSolutionGetter)
+
+    # DespecializedParameters batching barrier crosses once per batch
+    cp = CountingDespecializedParams(SciMLBase.NullParameters(), 0)
+    dp = SciMLBase.DespecializedParameters(cp)
+    prob_dp = ODEProblem(f, [1.0, 9.0], (0.0, 2.0), dp)
+    _, ss_dp = SciMLBase.get_save_idxs_and_saved_subsystem(prob_dp, [:x])
+    sol_dp = SciMLBase.build_solution(
+        prob_dp, nothing, ts, us;
+        saved_subsystem = ss_dp, interp = SciMLBase.LinearInterpolation(ts, us),
+    )
+    empty!(seen)
+    cp.calls = 0
+    @test sol_dp[:twice_x] == [2.0, 7.0, 7.0, 12.0]
+    @test cp.calls == 1
+    @test getindex.(seen, 1) == [1, 2, 3, 4]
+
+    empty!(seen)
+    cp.calls = 0
+    @test sol_dp[:twice_x, [4, 3, 2]] == [12.0, 7.0, 7.0]
+    @test cp.calls == 1
+    @test getindex.(seen, 1) == [4, 3, 2]
+
+    empty!(seen)
+    cp.calls = 0
+    @test sol_dp[:twice_x, BitVector([false, true, true, false])] == [7.0, 7.0]
+    @test cp.calls == 1
+    @test getindex.(seen, 1) == [2, 3]
+end

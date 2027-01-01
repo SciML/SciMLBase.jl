@@ -18,10 +18,12 @@ breaking symbolic queries.
   Unsaved entries in this reconstruction are placeholders. A symbolic query
   that reads an omitted state raises an `ArgumentError`.
 - Projected state views passed to observed functions expose the originating
-  solution via `SymbolicIndexingInterface.symbolic_container(u)`, allowing
-  stateful observed evaluators (such as `ModelingToolkit.jl` Model Exchange FMI
-  replay) to identify the originating solution without relying on internal view
-  types.
+  solution via `SymbolicIndexingInterface.symbolic_container(u)` and the saved
+  timeseries index via [`SciMLBase.saved_slot`](@ref) (`nothing` for interpolated or
+  non-slot queries), allowing stateful observed evaluators (such as
+  `ModelingToolkit.jl` Model Exchange FMI replay) to identify the originating
+  solution and distinguish duplicate-time or overlapping saved samples without
+  relying on internal view types.
 - Numeric indices select columns in storage order. For example, when a solver
   stores `[y, x]` and records that order in its saved subsystem, `sol(t; idxs = 1)`
   returns the value of `y`. Both `sol(t; idxs = x)` and `sol([t])[x][1]` return
@@ -57,6 +59,7 @@ fallback implementations for `AbstractTimeseriesSolution` do this when
 SciMLBase.get_saved_subsystem
 SciMLBase.SavedSubsystem
 SciMLBase.get_saved_state_idxs
+SciMLBase.saved_slot
 SciMLBase.SavedSubsystemWithFallback
 SciMLBase.get_save_idxs_and_saved_subsystem
 SciMLBase.create_parameter_timeseries_collection
