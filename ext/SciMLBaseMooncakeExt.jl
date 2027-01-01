@@ -873,7 +873,17 @@ function _accumulate_original_sol!(A::CoDual, c, rA)
         end
         dp = increment!!(dp, dpk)
     end
+    if !hasfield(typeof(sol), :prob)
+        # No place for the parameter part, for instance in an optimization solution.
+        SciMLBase._iszero_cotangent(dp) || throw(SciMLBase._parameter_cotangent_error(sol))
+        return rA
+    end
     return _accumulate_parameters!(rA, sol_fdata, dp)
+end
+
+SciMLBase._iszero_cotangent(::NoTangent) = true
+function SciMLBase._iszero_cotangent(x::Union{Mooncake.Tangent, Mooncake.MutableTangent})
+    return all(SciMLBase._iszero_cotangent, x.fields)
 end
 
 function _pde_getindex_rrule(A::CoDual, sym::CoDual, inds::CoDual...)
@@ -883,13 +893,18 @@ function _pde_getindex_rrule(A::CoDual, sym::CoDual, inds::CoDual...)
     lzr_A = lazy_zero_rdata(primal(A))
     function pde_getindex_pullback(dy)
         Δ = tangent(y.dx, dy)
+        constant = false
         if !isempty(is)
-            # `sol[sym, inds...]` is `sol[sym][inds...]` in the interface.
+            # `sol[sym, inds...]` is `sol[sym][inds...]` in the interface. A slice that is a
+            # range, of a grid for instance, has a tangent of its fields rather than of its
+            # elements: it scatters nothing, and the hook must return `nothing` for its key.
+            constant = primal(y) isa AbstractRange
             Δfield = fill!(similar(primal(A)[s]), 0)
-            view(Δfield, is...) .+= Δ  # accumulates over a repeated index
+            constant || (view(Δfield, is...) .+= Δ)  # accumulates over a repeated index
             Δ = Δfield
         end
         c = pde_index_cotangent(primal(A), s, Δ)
+        constant && c !== nothing && throw(SciMLBase._range_slice_error())
         rA = _accumulate_original_sol!(A, c, instantiate(lzr_A))
         return (NoRData(), rA, NoRData(), map(_ -> NoRData(), inds)...)
     end

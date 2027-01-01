@@ -108,7 +108,8 @@ end
 # None of these cross a package boundary, and an extension is exactly where a package
 # is expected to wire its internals to an optional dependency.
 const _ei_own_internals = (
-    :_checkinit_algebraic_rows,
+    :_checkinit_algebraic_rows, :_iszero_cotangent, :_parameter_cotangent_error,
+    :_range_slice_error,
     :set_mooncakeoriginator_if_mooncake,
     :DualEltypeChecker,
     :_reshape, :add_labels!, :anyeltypedual, :build_linear_solution, :checkkwargs,

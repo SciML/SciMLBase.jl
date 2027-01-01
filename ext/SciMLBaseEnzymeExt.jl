@@ -247,13 +247,19 @@ function EnzymeRules.reverse(
     if Δ !== nothing
         s = sym.val
         is = map(i -> i.val, inds)
+        constant = false
         if !isempty(is)
-            # `sol[sym, inds...]` is `sol[sym][inds...]` in the interface.
+            # `sol[sym, inds...]` is `sol[sym][inds...]` in the interface. A slice that is a
+            # range, of a grid for instance, has a shadow of its fields rather than of its
+            # elements: it scatters nothing, and the hook must return `nothing` for its key.
+            constant = Δ isa AbstractRange
             Δfield = fill!(similar(A.val[s]), 0)
-            view(Δfield, is...) .+= Δ  # accumulates over a repeated index
+            constant || (view(Δfield, is...) .+= Δ)  # accumulates over a repeated index
             Δ = Δfield
         end
-        _accumulate_original_sol!(A, pde_index_cotangent(A.val, s, Δ))
+        c = pde_index_cotangent(A.val, s, Δ)
+        constant && c !== nothing && throw(SciMLBase._range_slice_error())
+        _accumulate_original_sol!(A, c)
     end
     return (nothing, nothing, map(Returns(nothing), inds)...)
 end

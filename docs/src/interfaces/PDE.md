@@ -127,9 +127,11 @@ wrong gradient silently. Only `original_sol` carries a gradient back: a cotangen
 reaches the wrapper through `sol.u` or `sol.interp` is an error, and so is one through
 `sol.prob` with ChainRulesCore and Mooncake, while the other fields of the wrapper are
 constants of the wrapping. Enzyme does not cover observed values yet, since the solver's
-Enzyme rule has no way to take the parameter part of their cotangent. The metadata is a
-constant of the solve, and metadata that subtypes
-`AbstractDiscretizationMetadata` directly gets none of these rules.
+Enzyme rule has no way to take the parameter part of their cotangent. With ChainRulesCore
+and Mooncake that part needs an `original_sol` with a `prob`. With Mooncake and Enzyme a
+slice `sol[sym, inds...]` that is a range itself is covered only for a key that does not
+depend on the solve, such as a grid. The metadata is a constant of the solve, and metadata
+that subtypes `AbstractDiscretizationMetadata` directly gets none of these rules.
 
 ```@docs
 SciMLBase.AbstractDifferentiableDiscretizationMetadata
