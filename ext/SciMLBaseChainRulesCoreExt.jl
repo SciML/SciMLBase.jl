@@ -1,10 +1,11 @@
 module SciMLBaseChainRulesCoreExt
 
 using SciMLBase: SciMLBase, AbstractODESolution, EnsembleSolution, NonlinearProblem,
-    ODESolution, RODESolution, SDEProblem, getobserved, remake, AbstractTimeseriesSolution,
+    ODESolution, RODESolution, SDEProblem, AbstractTimeseriesSolution,
     AbstractPDESolution, AbstractDifferentiableDiscretizationMetadata, pde_index_cotangent,
     pde_call_cotangent
 import ChainRulesCore
+using ConstructionBase: ConstructionBase
 import ChainRulesCore: NoTangent, AbstractZero, @non_differentiable, zero_tangent, rrule_via_ad
 using SymbolicIndexingInterface: SymbolicIndexingInterface, NotSymbolic, ArraySymbolic,
     parameter_values, state_values, symbolic_type, variable_index
@@ -24,7 +25,7 @@ using RecursiveArrayTools: AbstractVectorOfArray
 function ChainRulesCore.rrule(
         ::typeof(SymbolicIndexingInterface.symbolic_container), u::SciMLBase.SavedStateView
     )
-    return u.sol, Δ -> (NoTangent(), ChainRulesCore.Tangent{typeof(u)}(; sol = Δ))
+    return u.sol, Δ -> (NoTangent(), ChainRulesCore.Tangent{typeof(u)}(; sol = _structural_solution_cotangent(u.sol, Δ)))
 end
 
 function ChainRulesCore.rrule(
@@ -115,6 +116,51 @@ function _unwrap_param_cotangent(dp, p)
     return dp
 end
 
+function _retarget_cotangent(primal, Δ)
+    Δ = ChainRulesCore.unthunk(Δ)
+    _is_zero_cotangent(Δ) && return NoTangent()
+    Δ isa ChainRulesCore.Tangent{typeof(primal)} && return Δ
+    (Δ isa ChainRulesCore.Tangent || Δ isa NamedTuple) || return Δ
+    names = propertynames(Δ)
+    vals = map(names) do name
+        val = ChainRulesCore.unthunk(getproperty(Δ, name))
+        if hasproperty(primal, name)
+            subprimal = getproperty(primal, name)
+            if (val isa ChainRulesCore.Tangent || val isa NamedTuple) &&
+                    isstructtype(typeof(subprimal)) && !(subprimal isa AbstractArray)
+                val = _retarget_cotangent(subprimal, val)
+            end
+        end
+        return val
+    end
+    return ChainRulesCore.Tangent{typeof(primal)}(; NamedTuple{names}(vals)...)
+end
+
+function _structural_solution_cotangent(sol, Δ)
+    Δ = ChainRulesCore.unthunk(Δ)
+    _is_zero_cotangent(Δ) && return NoTangent()
+    (Δ isa ChainRulesCore.Tangent || Δ isa NamedTuple) && return _retarget_cotangent(sol, Δ)
+    if Δ isa AbstractODESolution
+        dprob = _field_cotangent(Δ, :prob)
+        dp = _field_cotangent(dprob, :p)
+        du0 = _field_cotangent(dprob, :u0)
+        prob_tangent = if _is_zero_cotangent(dp) && _is_zero_cotangent(du0)
+            NoTangent()
+        elseif _is_zero_cotangent(dp)
+            ChainRulesCore.Tangent{typeof(sol.prob)}(; u0 = du0)
+        elseif _is_zero_cotangent(du0)
+            ChainRulesCore.Tangent{typeof(sol.prob)}(; p = dp)
+        else
+            ChainRulesCore.Tangent{typeof(sol.prob)}(; p = dp, u0 = du0)
+        end
+        return ChainRulesCore.Tangent{typeof(sol)}(; u = Δ.u, prob = prob_tangent)
+    elseif Δ isa AbstractArray
+        du = hasproperty(Δ, :u) ? Δ.u : Δ
+        return ChainRulesCore.Tangent{typeof(sol)}(; u = du)
+    end
+    return Δ
+end
+
 function _saved_storage_cotangent(Δ, u, ss)
     Δ = ChainRulesCore.unthunk(Δ)
     _is_zero_cotangent(Δ) && return NoTangent()
@@ -136,7 +182,7 @@ function ChainRulesCore.rrule(
     ss = SciMLBase.get_saved_subsystem(sol)
     function saved_observation_state_values_pullback(Δ)
         dvalues = _field_cotangent(Δ, :values)
-        dsol_direct = _field_cotangent(Δ, :sol)
+        dsol_direct = _structural_solution_cotangent(sol, _field_cotangent(Δ, :sol))
         dsol_state = NoTangent()
         if !_is_zero_cotangent(dvalues)
             dsaved = _saved_storage_cotangent(dvalues, saved, ss)
@@ -147,6 +193,45 @@ function ChainRulesCore.rrule(
         return (NoTangent(), ChainRulesCore.Tangent{typeof(provider)}(; sol = dsol), NoTangent())
     end
     return y, saved_observation_state_values_pullback
+end
+
+function ChainRulesCore.rrule(
+        ::typeof(SymbolicIndexingInterface.state_values),
+        sol::AbstractTimeseriesSolution,
+        i::Union{Integer, CartesianIndex}
+    )
+    y = SymbolicIndexingInterface.state_values(sol, i)
+    slot = SciMLBase._slot_index(sol, i)
+    saved = sol.u[slot]
+    ss = SciMLBase.get_saved_subsystem(sol)
+    reconstructs = ss !== nothing && ss.state_map isa AbstractDict
+    original = reconstructs ? state_values(sol.prob) : nothing
+    saved_positions = reconstructs ? Set(SciMLBase.get_saved_state_idxs(ss)) : nothing
+    function saved_state_values_pullback(Δ)
+        Δ = ChainRulesCore.unthunk(Δ)
+        dsaved = if reconstructs
+            _saved_storage_cotangent(Δ, saved, ss)
+        else
+            Δ
+        end
+        du = map(k -> k == slot ? dsaved : zero(sol.u[k]), eachindex(sol.u))
+        dprob = NoTangent()
+        if reconstructs && original !== nothing && !_is_zero_cotangent(Δ)
+            doriginal = if original isa Number
+                1 in saved_positions ? zero(original) : Δ
+            else
+                raw = map(eachindex(original)) do k
+                    pos = LinearIndices(original)[k]
+                    pos in saved_positions ? zero(original[k]) : Δ[pos]
+                end
+                ChainRulesCore.ProjectTo(original)(reshape(raw, size(original)))
+            end
+            dprob = ChainRulesCore.Tangent{typeof(sol.prob)}(; u0 = doriginal)
+        end
+        dsol = ChainRulesCore.Tangent{typeof(sol)}(; u = du, prob = dprob)
+        return (NoTangent(), dsol, NoTangent())
+    end
+    return y, saved_state_values_pullback
 end
 
 function _unthunk_cotangent(x)
@@ -181,17 +266,24 @@ function _solution_parameter_cotangent(VA, dsol)
     if _is_zero_cotangent(dp)
         dp = _unwrap_param_cotangent(zero_tangent(parameter_values(VA.prob)), VA.prob.p)
     end
-    if _is_zero_cotangent(dp)
-        dp = VA.prob.p
-    end
     return _unthunk_cotangent(dp)
+end
+
+function _solution_u0_cotangent(VA, dsol)
+    dprob = _field_cotangent(dsol, :prob)
+    du0 = _field_cotangent(dprob, :u0)
+    _is_zero_cotangent(du0) && return zero_tangent(VA.prob.u0)
+    return _unthunk_cotangent(du0)
 end
 
 function _solution_cotangent_to_odesolution(VA, dsol)
     dsol = _unthunk_cotangent(dsol)
     du = _solution_state_cotangent(VA, dsol)
     dp = _solution_parameter_cotangent(VA, dsol)
-    dprob = remake(VA.prob, p = dp)
+    du0 = _solution_u0_cotangent(VA, dsol)
+    # These are tangents, not primal problem replacements. Set them
+    # structurally: `remake` validates problem data and rejects structured tangents.
+    dprob = ConstructionBase.setproperties(VA.prob; p = dp, u0 = du0)
     T = eltype(first(du))
     N = ndims(first(du)) + 1
     return ODESolution{T, N}(

@@ -3,12 +3,146 @@ module SciMLBaseZygoteExt
 using Zygote: Zygote, pullback
 using ZygoteRules: ZygoteRules, @adjoint, literal_getfield, literal_getproperty
 import ChainRulesCore
+using ConstructionBase: ConstructionBase
 using FillArrays: Fill
 using SciMLBase: SciMLBase, ODESolution, remake, ODEFunction,
     build_solution, EnsembleSolution, NonlinearSolution, SDEProblem
 using SymbolicIndexingInterface: symbolic_type, NotSymbolic, ArraySymbolic, variable_index,
     is_observed, observed, parameter_values, state_values, current_time
 using RecursiveArrayTools: RecursiveArrayTools, recursivecopy, recursivefill!
+
+# Reverse-mode cotangents for an `ODESolution` arrive in two representations.
+# Rules written against the solve contract use the solution (or its backing
+# state array) as an array-shaped state cotangent, while field access and
+# observed-function rules use structural tangents that can also carry `prob.p`.
+# Zygote otherwise accumulates two array-shaped solutions by broadcasting them,
+# discarding the parameter part, and has no addition for array/structural
+# mixtures. These helpers merge those representations back into the established
+# array-shaped solution cotangent while preserving its explicit parameter part.
+_is_zero_cotangent(x) = x === nothing || x isa ChainRulesCore.AbstractZero
+
+function _accum_cotangent(a, b)
+    _is_zero_cotangent(a) && return b
+    _is_zero_cotangent(b) && return a
+    return Zygote.accum(a, b)
+end
+
+function _state_series_cotangent(x, template)
+    x = x isa RecursiveArrayTools.AbstractVectorOfArray ? x.u : x
+    if x isa AbstractMatrix && template isa AbstractVector &&
+            size(x, 2) == length(template)
+        return [copy(col) for col in eachcol(x)]
+    end
+    return x
+end
+
+function _unwrap_param_cotangent(dp, p)
+    dp = ChainRulesCore.unthunk(dp)
+    if p isa SciMLBase.DespecializedParameters &&
+            (
+            dp isa ChainRulesCore.Tangent{<:SciMLBase.DespecializedParameters} ||
+                (dp isa NamedTuple && haskey(dp, :params))
+        )
+        return ChainRulesCore.unthunk(dp.params)
+    end
+    return dp
+end
+
+function _materialize_state_series(x, template)
+    x = ChainRulesCore.unthunk(x)
+    x = _state_series_cotangent(x, template)
+    if x isa AbstractVector && template isa AbstractVector && length(x) == length(template)
+        return map(eachindex(template)) do k
+            δ = x[k]
+            _is_zero_cotangent(δ) ? zero(template[k]) : δ
+        end
+    end
+    return x
+end
+
+function _solution_cotangent_container(
+        template, u, p, u0 = ChainRulesCore.zero_tangent(template.prob.u0)
+    )
+    p = _unwrap_param_cotangent(p, template.prob.p)
+    u = _materialize_state_series(u, template.u)
+    T = eltype(first(u))
+    N = ndims(first(u)) + 1
+    # These are tangents, not primal problem replacements. Set them structurally:
+    # `remake` validates problem data and rejects structured tangents.
+    return ODESolution{T, N}(
+        u, nothing, nothing, template.t, template.k, nothing,
+        ConstructionBase.setproperties(template.prob; p = p, u0 = u0), template.alg,
+        template.interp, template.dense, 0, template.stats, template.alg_choice,
+        template.retcode, nothing, nothing, nothing
+    )
+end
+
+function _merge_solution_cotangents(x::ODESolution, y::ODESolution)
+    u = Zygote.accum(
+        _state_series_cotangent(x.u, x.u),
+        _state_series_cotangent(y.u, y.u)
+    )
+    p = _accum_cotangent(x.prob.p, y.prob.p)
+    u0 = _accum_cotangent(x.prob.u0, y.prob.u0)
+    return _solution_cotangent_container(x, u, p, u0)
+end
+
+function _merge_array_solution_cotangent(a, sol::ODESolution)
+    u = Zygote.accum(
+        _state_series_cotangent(a, sol.u),
+        _state_series_cotangent(sol.u, sol.u)
+    )
+    return _solution_cotangent_container(sol, u, sol.prob.p, sol.prob.u0)
+end
+
+function _cotangent_field(x, f::Symbol)
+    x = ChainRulesCore.unthunk(x)
+    _is_zero_cotangent(x) && return nothing
+    x isa NamedTuple && return haskey(x, f) ? getfield(x, f) : nothing
+    return hasproperty(x, f) ? getproperty(x, f) : nothing
+end
+
+function _merge_structural_solution_cotangent(x, sol::ODESolution)
+    du = _cotangent_field(x, :u)
+    du = _is_zero_cotangent(du) ? map(zero, sol.u) :
+        _state_series_cotangent(du, sol.u)
+    u = Zygote.accum(du, _state_series_cotangent(sol.u, sol.u))
+    dprob = _cotangent_field(x, :prob)
+    dp = _accum_cotangent(_cotangent_field(dprob, :p), sol.prob.p)
+    du0 = _accum_cotangent(_cotangent_field(dprob, :u0), sol.prob.u0)
+    return _solution_cotangent_container(sol, u, dp, du0)
+end
+
+Zygote.accum(x::ODESolution, y::ODESolution) = _merge_solution_cotangents(x, y)
+
+function _merge_array_indexing_cotangents(x::ODESolution, y::AbstractArray, zs::AbstractArray...)
+    acc = y isa ODESolution ? _merge_solution_cotangents(x, y) :
+        _merge_array_solution_cotangent(y, x)
+    for z in zs
+        acc = z isa ODESolution ? _merge_solution_cotangents(acc, z) :
+            _merge_array_solution_cotangent(z, acc)
+    end
+    return acc
+end
+
+Zygote.accum(x::ODESolution, y::ODESolution, zs::AbstractArray...) =
+    _merge_array_indexing_cotangents(x, y, zs...)
+Zygote.accum(x::ODESolution, y::AbstractArray, zs::AbstractArray...) =
+    _merge_array_indexing_cotangents(x, y, zs...)
+Zygote.accum(x::AbstractArray, y::ODESolution, zs::AbstractArray...) =
+    _merge_array_indexing_cotangents(y, x, zs...)
+Zygote.accum(x::AbstractArray, y::ODESolution) =
+    _merge_array_solution_cotangent(x, y)
+Zygote.accum(x::ODESolution, y::AbstractArray) =
+    _merge_array_solution_cotangent(y, x)
+Zygote.accum(x::NamedTuple, y::ODESolution) =
+    _merge_structural_solution_cotangent(x, y)
+Zygote.accum(x::ODESolution, y::NamedTuple) =
+    _merge_structural_solution_cotangent(y, x)
+Zygote.accum(x::ChainRulesCore.Tangent, y::ODESolution) =
+    _merge_structural_solution_cotangent(x, y)
+Zygote.accum(x::ODESolution, y::ChainRulesCore.Tangent) =
+    _merge_structural_solution_cotangent(y, x)
 
 # SciML problem types are mutable structs, so Zygote routes their field-access
 # cotangents through the per-`Context` mutable-struct accumulator (`grad_mut`),
@@ -44,6 +178,17 @@ end
         (Δ,)
     end
     y, odefunction_remake_back
+end
+
+@adjoint function literal_getproperty(sol::ODESolution, ::Val{:u})
+    function ode_solution_u_adjoint(Δ)
+        Δ = ChainRulesCore.unthunk(Δ)
+        u = getfield(sol, :u)
+        du = _is_zero_cotangent(Δ) ? map(zero, u) : _state_series_cotangent(Δ, u)
+        dp = ChainRulesCore.zero_tangent(parameter_values(sol))
+        return (_solution_cotangent_container(sol, du, dp),)
+    end
+    return getfield(sol, :u), ode_solution_u_adjoint
 end
 
 @adjoint function Base.getindex(VA::ODESolution, sym, j::Integer)
@@ -151,6 +296,13 @@ end
             recursivefill!(VA, zero(eltype(VA)))
             v = view(VA, i, ntuple(_ -> :, ndims(VA) - 1)...)
             copyto!(v, Δ)
+            # Array-only cotangent producers otherwise retain the primal
+            # parameters in `prob.p`. Make the absent parameter contribution
+            # explicit so accumulation with structural parameter tangents does
+            # not mistake the primal values for a cotangent.
+            VA = _solution_cotangent_container(
+                VA, VA.u, ChainRulesCore.zero_tangent(parameter_values(VA))
+            )
             (VA, nothing)
         end
     end
