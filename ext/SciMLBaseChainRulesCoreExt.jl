@@ -262,25 +262,40 @@ end
 
 function _solution_parameter_cotangent(VA, dsol)
     dprob = _field_cotangent(dsol, :prob)
-    dp = _unwrap_param_cotangent(_field_cotangent(dprob, :p), VA.prob.p)
-    if _is_zero_cotangent(dp)
-        dp = _unwrap_param_cotangent(zero_tangent(parameter_values(VA.prob)), VA.prob.p)
-    end
+    dp = _field_cotangent(dprob, :p)
     return _unthunk_cotangent(dp)
 end
 
 function _solution_u0_cotangent(VA, dsol)
     dprob = _field_cotangent(dsol, :prob)
     du0 = _field_cotangent(dprob, :u0)
-    _is_zero_cotangent(du0) && return zero_tangent(VA.prob.u0)
     return _unthunk_cotangent(du0)
 end
 
-function _solution_cotangent_to_odesolution(VA, dsol)
+function _problem_cotangent(prob, p, u0)
+    P = typeof(prob)
+    backing = NamedTuple{fieldnames(P)}(
+        ntuple(_ -> ChainRulesCore.ZeroTangent(), fieldcount(P))
+    )
+    backing = merge(backing, (; p = p, u0 = u0))
+    return ChainRulesCore.StructuralTangent{P}(backing)
+end
+
+function _solution_cotangent(VA, dsol)
     dsol = _unthunk_cotangent(dsol)
     du = _solution_state_cotangent(VA, dsol)
     dp = _solution_parameter_cotangent(VA, dsol)
     du0 = _solution_u0_cotangent(VA, dsol)
+    if !_is_zero_cotangent(dp) || !_is_zero_cotangent(du0)
+        if _is_zero_cotangent(dp)
+            dp = zero_tangent(parameter_values(VA.prob))
+        end
+        _is_zero_cotangent(du0) && (du0 = zero_tangent(VA.prob.u0))
+        dprob = _problem_cotangent(VA.prob, dp, du0)
+        return ChainRulesCore.Tangent{typeof(VA)}(; u = du, prob = dprob)
+    end
+    dp = _unwrap_param_cotangent(zero_tangent(parameter_values(VA.prob)), VA.prob.p)
+    du0 = zero_tangent(VA.prob.u0)
     # These are tangents, not primal problem replacements. Set them
     # structurally: `remake` validates problem data and rejects structured tangents.
     dprob = ConstructionBase.setproperties(VA.prob; p = dp, u0 = du0)
@@ -306,7 +321,7 @@ function ChainRulesCore.rrule(
     y, back = rrule_via_ad(config, getter, VA, j)
     function ODESolution_getindex_pullback(Δ)
         _, dsol, _ = back(Δ)
-        Δ′ = _solution_cotangent_to_odesolution(VA, dsol)
+        Δ′ = _solution_cotangent(VA, dsol)
         return (NoTangent(), Δ′, NoTangent(), NoTangent())
     end
     return y, ODESolution_getindex_pullback

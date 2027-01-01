@@ -17,15 +17,10 @@ using RecursiveArrayTools: RecursiveArrayTools, recursivecopy, recursivefill!
 # observed-function rules use structural tangents that can also carry `prob.p`.
 # Zygote otherwise accumulates two array-shaped solutions by broadcasting them,
 # discarding the parameter part, and has no addition for array/structural
-# mixtures. These helpers merge those representations back into the established
-# array-shaped solution cotangent while preserving its explicit parameter part.
+# mixtures. These helpers merge those representations into structural tangents
+# whenever problem data are present, while pure state-only uses can keep the
+# established array-shaped solution cotangent.
 _is_zero_cotangent(x) = x === nothing || x isa ChainRulesCore.AbstractZero
-
-function _accum_cotangent(a, b)
-    _is_zero_cotangent(a) && return b
-    _is_zero_cotangent(b) && return a
-    return Zygote.accum(a, b)
-end
 
 function _state_series_cotangent(x, template)
     x = x isa RecursiveArrayTools.AbstractVectorOfArray ? x.u : x
@@ -34,18 +29,6 @@ function _state_series_cotangent(x, template)
         return [copy(col) for col in eachcol(x)]
     end
     return x
-end
-
-function _unwrap_param_cotangent(dp, p)
-    dp = ChainRulesCore.unthunk(dp)
-    if p isa SciMLBase.DespecializedParameters &&
-            (
-            dp isa ChainRulesCore.Tangent{<:SciMLBase.DespecializedParameters} ||
-                (dp isa NamedTuple && haskey(dp, :params))
-        )
-        return ChainRulesCore.unthunk(dp.params)
-    end
-    return dp
 end
 
 function _materialize_state_series(x, template)
@@ -63,7 +46,6 @@ end
 function _solution_cotangent_container(
         template, u, p, u0 = ChainRulesCore.zero_tangent(template.prob.u0)
     )
-    p = _unwrap_param_cotangent(p, template.prob.p)
     u = _materialize_state_series(u, template.u)
     T = eltype(first(u))
     N = ndims(first(u)) + 1
@@ -77,40 +59,32 @@ function _solution_cotangent_container(
     )
 end
 
-function _merge_solution_cotangents(x::ODESolution, y::ODESolution)
-    u = Zygote.accum(
-        _state_series_cotangent(x.u, x.u),
-        _state_series_cotangent(y.u, y.u)
+function _structural_solution_cotangent(sol::ODESolution)
+    prob = (;
+        Zygote.nt_nothing(sol.prob)..., p = sol.prob.p, u0 = sol.prob.u0,
     )
-    p = _accum_cotangent(x.prob.p, y.prob.p)
-    u0 = _accum_cotangent(x.prob.u0, y.prob.u0)
-    return _solution_cotangent_container(x, u, p, u0)
+    return (; Zygote.nt_nothing(sol)..., u = sol.u, prob = prob)
+end
+
+function _merge_solution_cotangents(x::ODESolution, y::ODESolution)
+    return Zygote.accum(
+        _structural_solution_cotangent(x), _structural_solution_cotangent(y)
+    )
+end
+
+function _merge_array_into_structural_cotangent(a, s, template)
+    u = Zygote.accum(_state_series_cotangent(a, template.u), s.u)
+    return (; s..., u = u)
 end
 
 function _merge_array_solution_cotangent(a, sol::ODESolution)
-    u = Zygote.accum(
-        _state_series_cotangent(a, sol.u),
-        _state_series_cotangent(sol.u, sol.u)
+    return _merge_array_into_structural_cotangent(
+        a, _structural_solution_cotangent(sol), sol
     )
-    return _solution_cotangent_container(sol, u, sol.prob.p, sol.prob.u0)
-end
-
-function _cotangent_field(x, f::Symbol)
-    x = ChainRulesCore.unthunk(x)
-    _is_zero_cotangent(x) && return nothing
-    x isa NamedTuple && return haskey(x, f) ? getfield(x, f) : nothing
-    return hasproperty(x, f) ? getproperty(x, f) : nothing
 end
 
 function _merge_structural_solution_cotangent(x, sol::ODESolution)
-    du = _cotangent_field(x, :u)
-    du = _is_zero_cotangent(du) ? map(zero, sol.u) :
-        _state_series_cotangent(du, sol.u)
-    u = Zygote.accum(du, _state_series_cotangent(sol.u, sol.u))
-    dprob = _cotangent_field(x, :prob)
-    dp = _accum_cotangent(_cotangent_field(dprob, :p), sol.prob.p)
-    du0 = _accum_cotangent(_cotangent_field(dprob, :u0), sol.prob.u0)
-    return _solution_cotangent_container(sol, u, dp, du0)
+    return Zygote.accum(_structural_solution_cotangent(sol), ChainRulesCore.unthunk(x))
 end
 
 Zygote.accum(x::ODESolution, y::ODESolution) = _merge_solution_cotangents(x, y)
@@ -119,8 +93,8 @@ function _merge_array_indexing_cotangents(x::ODESolution, y::AbstractArray, zs::
     acc = y isa ODESolution ? _merge_solution_cotangents(x, y) :
         _merge_array_solution_cotangent(y, x)
     for z in zs
-        acc = z isa ODESolution ? _merge_solution_cotangents(acc, z) :
-            _merge_array_solution_cotangent(z, acc)
+        acc = z isa ODESolution ? _merge_structural_solution_cotangent(acc, z) :
+            _merge_array_into_structural_cotangent(z, acc, x)
     end
     return acc
 end
