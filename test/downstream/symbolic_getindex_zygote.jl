@@ -1042,3 +1042,58 @@ end
     @test zg.val == 4.0
     @test zg.grad[1].u == [[0.0, 0.0], [0.0, 1.0]]
 end
+
+@testset "State-only cotangents accumulate to array-shaped solutions" begin
+    fn = ODEFunction(
+        (u, p, t) -> [0.0, 0.0]; sys = _ResolvedObsSys(),
+        observed = (sym, u, p, t) -> 4.0 * u[1],
+    )
+    prob = ODEProblem(fn, [2.0, 9.0], (0.0, 1.0), [7.0])
+    sol = SciMLBase.build_solution(prob, nothing, [0.0, 1.0], [[2.0, 9.0], [5.0, 4.0]])
+
+    for (loss, val, du) in (
+            (s -> sum(s[:x]) + sum(s[:y]), 20.0, [[1.0, 1.0], [1.0, 1.0]]),
+            # state-only observed plus numeric, with and without a time index
+            (s -> s[:state_dep, 2] + s[2, 2], 24.0, [[0.0, 0.0], [4.0, 1.0]]),
+            (s -> sum(s[:state_dep]) + s[1, 2], 33.0, [[4.0, 0.0], [5.0, 0.0]]),
+            (s -> sum(s[:state_dep]) + sum(s[:x]), 35.0, [[5.0, 0.0], [5.0, 0.0]]),
+            (s -> s[1, 2] + s[2, 2], 9.0, [[0.0, 0.0], [1.0, 1.0]]),
+            (s -> s[:x, 2] + s[1, 2] + sum(s[:y]), 23.0, [[0.0, 1.0], [2.0, 1.0]]),
+            (s -> sum(s.u[2]) + sum(s[:x]), 16.0, [[1.0, 0.0], [2.0, 1.0]]),
+            # `Array(s)` returns a solution-shaped cotangent holding the primal `prob`
+            (s -> sum(s[:x]) + sum(Array(s)), 27.0, [[2.0, 1.0], [2.0, 1.0]]),
+        )
+        zg = Zygote.withgradient(loss, sol)
+        g = zg.grad[1]
+        @test zg.val == val
+        @test g isa AbstractArray
+        @test g.u == du
+        @test g[2] == du[1][2]
+        @test g[3] == du[2][1]
+    end
+
+    # Problem data still travel in a structural tangent, without primal values
+    zg = Zygote.withgradient(s -> sum(s[:x]) + sum(Array(s)) + s.prob.p[1], sol)
+    @test zg.val == 34.0
+    @test zg.grad[1].u == [[2.0, 1.0], [2.0, 1.0]]
+    @test zg.grad[1].prob.p == [1.0]
+    zg = Zygote.withgradient(s -> sum(s[:x]) + sum(s[:y]) + s.prob.u0[1], sol)
+    @test zg.val == 22.0
+    @test zg.grad[1].u == [[1.0, 1.0], [1.0, 1.0]]
+    @test zg.grad[1].prob.u0 == [1.0, 0.0]
+
+    matrix = [1.0 3.0; 2.0 4.0]
+    sol_m = SciMLBase.build_solution(
+        ODEProblem((u, p, t) -> zero(u), matrix, (0.0, 1.0)), nothing, [0.0, 1.0],
+        [matrix, 2 .* matrix]
+    )
+    zg = Zygote.withgradient(s -> sum(s .^ 2) + s[1, 2], sol_m)
+    @test zg.val == 152.0
+    @test zg.grad[1].u == [[2.0 6.0; 4.0 8.0], [5.0 12.0; 8.0 16.0]]
+
+    # Zygote's GPU array methods must stay unambiguous
+    ext = Base.get_extension(SciMLBase, :SciMLBaseZygoteExt)
+    @test !any(
+        m -> m[1].name === :accum, Test.detect_ambiguities(ext, Zygote; recursive = false)
+    )
+end

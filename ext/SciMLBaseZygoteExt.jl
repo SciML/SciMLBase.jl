@@ -4,29 +4,25 @@ using Zygote: Zygote, pullback
 using ZygoteRules: ZygoteRules, @adjoint, literal_getfield, literal_getproperty
 import ChainRulesCore
 using ConstructionBase: ConstructionBase
-using FillArrays: Fill
+using FillArrays: Fill, AbstractFill
 using SciMLBase: SciMLBase, ODESolution, remake, ODEFunction,
     build_solution, EnsembleSolution, NonlinearSolution, SDEProblem
 using SymbolicIndexingInterface: symbolic_type, NotSymbolic, ArraySymbolic, variable_index,
     is_observed, observed, parameter_values, state_values, current_time
 using RecursiveArrayTools: RecursiveArrayTools, recursivecopy, recursivefill!
 
-# Reverse-mode cotangents for an `ODESolution` arrive in two representations.
-# Rules written against the solve contract use the solution (or its backing
-# state array) as an array-shaped state cotangent, while field access and
-# observed-function rules use structural tangents that can also carry `prob.p`.
-# Zygote otherwise accumulates two array-shaped solutions by broadcasting them,
-# discarding the parameter part, and has no addition for array/structural
-# mixtures. These helpers merge those representations into structural tangents
-# whenever problem data are present, while pure state-only uses can keep the
-# established array-shaped solution cotangent.
+# Reverse-mode cotangents for an `ODESolution` are array-shaped (the solution or
+# its state series) or structural. Only structural tangents carry problem data:
+# the `prob` of a solution-shaped cotangent holds zeros, or primal values (e.g.
+# from `Array(sol)`), so accumulation reads just its `u`. The result stays
+# array-shaped unless a structural tangent has something besides `u` to carry.
 _is_zero_cotangent(x) = x === nothing || x isa ChainRulesCore.AbstractZero
 
 function _state_series_cotangent(x, template)
     x = x isa RecursiveArrayTools.AbstractVectorOfArray ? x.u : x
-    if x isa AbstractMatrix && template isa AbstractVector &&
-            size(x, 2) == length(template)
-        return [copy(col) for col in eachcol(x)]
+    if x isa AbstractArray{<:Number} && template isa AbstractVector{<:AbstractArray} &&
+            ndims(x) == ndims(first(template)) + 1 && size(x, ndims(x)) == length(template)
+        return map(copy, eachslice(x; dims = ndims(x)))
     end
     return x
 end
@@ -65,55 +61,44 @@ function _nothing_fields(x)
 end
 
 function _structural_solution_cotangent(sol::ODESolution)
-    prob = (;
-        _nothing_fields(sol.prob)..., p = sol.prob.p, u0 = sol.prob.u0,
-    )
-    return (; _nothing_fields(sol)..., u = sol.u, prob = prob)
+    return (; _nothing_fields(sol)..., u = sol.u, prob = _nothing_fields(sol.prob))
 end
 
-function _merge_solution_cotangents(x::ODESolution, y::ODESolution)
-    return Zygote.accum(
-        _structural_solution_cotangent(x), _structural_solution_cotangent(y)
-    )
+# Decided from the tangent's structure alone: arrays are never scanned for zeros.
+function _is_zero_field(x)
+    x isa Union{NamedTuple, ChainRulesCore.Tangent} || return _is_zero_cotangent(x)
+    return all(name -> _is_zero_field(getproperty(x, name)), propertynames(x))
 end
 
-function _merge_array_into_structural_cotangent(a, s, template)
-    u = Zygote.accum(_state_series_cotangent(a, template.u), s.u)
-    return (; s..., u = u)
+function _is_state_only(x)
+    return all(name -> name === :u || _is_zero_field(getproperty(x, name)), propertynames(x))
 end
 
-function _merge_array_solution_cotangent(a, sol::ODESolution)
-    return _merge_array_into_structural_cotangent(
-        a, _structural_solution_cotangent(sol), sol
+function _accum_state_only(sol::ODESolution, du)
+    u = Zygote.accum(sol.u, _state_series_cotangent(du, sol.u))
+    return _solution_cotangent_container(
+        sol, u, ChainRulesCore.ZeroTangent(), ChainRulesCore.ZeroTangent()
     )
 end
 
 function _merge_structural_solution_cotangent(x, sol::ODESolution)
-    return Zygote.accum(_structural_solution_cotangent(sol), ChainRulesCore.unthunk(x))
+    x = ChainRulesCore.unthunk(x)
+    _is_state_only(x) && return _accum_state_only(sol, hasproperty(x, :u) ? x.u : nothing)
+    return Zygote.accum(_structural_solution_cotangent(sol), x)
 end
 
-Zygote.accum(x::ODESolution, y::ODESolution) = _merge_solution_cotangents(x, y)
+# Not `AbstractArray`, which would be ambiguous with Zygote's GPU array methods.
+const _HostArray = Union{Array, RecursiveArrayTools.AbstractVectorOfArray, AbstractFill}
 
-function _merge_array_indexing_cotangents(x::ODESolution, y::AbstractArray, zs::AbstractArray...)
-    acc = y isa ODESolution ? _merge_solution_cotangents(x, y) :
-        _merge_array_solution_cotangent(y, x)
-    for z in zs
-        acc = z isa ODESolution ? _merge_structural_solution_cotangent(acc, z) :
-            _merge_array_into_structural_cotangent(z, acc, x)
-    end
-    return acc
-end
-
-Zygote.accum(x::ODESolution, y::ODESolution, zs::AbstractArray...) =
-    _merge_array_indexing_cotangents(x, y, zs...)
-Zygote.accum(x::ODESolution, y::AbstractArray, zs::AbstractArray...) =
-    _merge_array_indexing_cotangents(x, y, zs...)
-Zygote.accum(x::AbstractArray, y::ODESolution, zs::AbstractArray...) =
-    _merge_array_indexing_cotangents(y, x, zs...)
-Zygote.accum(x::AbstractArray, y::ODESolution) =
-    _merge_array_solution_cotangent(x, y)
-Zygote.accum(x::ODESolution, y::AbstractArray) =
-    _merge_array_solution_cotangent(y, x)
+Zygote.accum(x::ODESolution, y::ODESolution) = _accum_state_only(x, y.u)
+Zygote.accum(x::ODESolution, y::_HostArray) = _accum_state_only(x, y)
+Zygote.accum(x::_HostArray, y::ODESolution) = _accum_state_only(y, x)
+Zygote.accum(x::ODESolution, y::ODESolution, z::AbstractArray, zs::AbstractArray...) =
+    foldl(Zygote.accum, (y, z, zs...); init = x)
+Zygote.accum(x::ODESolution, y::_HostArray, z::AbstractArray, zs::AbstractArray...) =
+    foldl(Zygote.accum, (y, z, zs...); init = x)
+Zygote.accum(x::_HostArray, y::ODESolution, z::AbstractArray, zs::AbstractArray...) =
+    foldl(Zygote.accum, (x, z, zs...); init = y)
 Zygote.accum(x::NamedTuple, y::ODESolution) =
     _merge_structural_solution_cotangent(x, y)
 Zygote.accum(x::ODESolution, y::NamedTuple) =
