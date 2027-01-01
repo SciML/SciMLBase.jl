@@ -4,12 +4,39 @@ on:
     branches: [master]
     tags: [v*]
   pull_request:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  downstream-smoke:
+    if: github.event_name == 'pull_request'
+    name: ${{ matrix.package.repo }}/${{ matrix.package.group }}
+    strategy:
+      fail-fast: false
+      matrix:
+        package:
+          - {user: SciML, repo: OrdinaryDiffEq.jl, group: InterfaceIII}
+          - {user: SciML, repo: NonlinearSolve.jl, group: Core}
+          - {user: SciML, repo: ModelingToolkit.jl, group: SymbolicIndexingInterface}
+          - {user: SciML, repo: SciMLSensitivity.jl, group: Core4}
+          - {user: SciML, repo: Optimization.jl, group: Core}
+          - {user: SciML, repo: Sundials.jl, group: All}
+    uses: "SciML/.github/.github/workflows/downstream.yml@v1"
+    with:
+      owner: "${{ matrix.package.user }}"
+      repo: "${{ matrix.package.repo }}"
+      group: "${{ matrix.package.group }}"
+      julia-version: "1"
+      julia-arch: "x64"
+      julia-runtest-depwarn: "yes"
+    secrets: "inherit"
+
   downstream:
+    if: github.event_name != 'pull_request'
     name: ${{ matrix.package.repo }}/${{ matrix.package.group }}
     strategy:
       fail-fast: false
@@ -22,7 +49,6 @@ jobs:
           - {user: SciML, repo: OrdinaryDiffEq.jl, subdir: lib/DiffEqDevTools, group: Core}
           - {user: SciML, repo: OrdinaryDiffEq.jl, subdir: lib/DiffEqBase, group: Downstream}
           - {user: SciML, repo: OrdinaryDiffEq.jl, subdir: lib/DiffEqBase, group: Downstream2}
-          - {user: SciML, repo: DiffEqFlux.jl, group: All}
           - {user: SciML, repo: JumpProcesses.jl, group: All}
           - {user: SciML, repo: OrdinaryDiffEq.jl, group: InterfaceI}
           - {user: SciML, repo: OrdinaryDiffEq.jl, group: InterfaceII}
@@ -72,3 +98,48 @@ jobs:
       julia-arch: "x64"
       julia-runtest-depwarn: "yes"
     secrets: "inherit"
+
+  diffeqflux:
+    if: github.event_name != 'pull_request'
+    name: DiffEqFlux.jl/All
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: "Checkout ${{ github.repository }}"
+        uses: actions/checkout@v7
+
+      - name: "Checkout Downstream SciML/DiffEqFlux.jl"
+        uses: actions/checkout@v7
+        with:
+          repository: SciML/DiffEqFlux.jl
+          path: downstream
+
+      - name: "Setup Julia 1"
+        uses: julia-actions/setup-julia@v3
+        with:
+          version: "1"
+          arch: "x64"
+
+      - uses: julia-actions/julia-buildpkg@v1
+
+      - name: "Run tests on ubuntu-latest with Julia v1"
+        shell: julia --color=yes --project=downstream {0}
+        env:
+          GROUP: All
+        run: |
+          using Pkg
+          Pkg.activate("downstream")
+          Pkg.develop([PackageSpec(path=".")])
+          Pkg.update()
+          Pkg.test(coverage=true)
+
+      - uses: julia-actions/julia-processcoverage@v1
+
+      - name: "Report Coverage with Codecov"
+        uses: codecov/codecov-action@v7
+        continue-on-error: true
+        with:
+          files: lcov.info
+          token: "${{ secrets.CODECOV_TOKEN }}"
+          disable_safe_directory: true
+          fail_ci_if_error: false

@@ -1,7 +1,7 @@
 using Test
 using SciMLBase
 using SciMLBase: Clock, PeriodicClock, Continuous, ContinuousClock, SolverStepClock,
-    first_clock_tick_time, IndexedClock, canonicalize_indexed_clock
+    first_clock_tick_time, IndexedClock
 
 @testset "Clock" begin
     @test PeriodicClock(nothing, 0.2) isa TimeDomain
