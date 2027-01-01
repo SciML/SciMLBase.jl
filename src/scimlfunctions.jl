@@ -2975,21 +2975,19 @@ function (f::ODEFunction)(u, p::DespecializedParameters, t)
     return invoke_with_despecialized_parameters(f, (u, p, t), p, Val(2))
 end
 
-@static if isdefined(SciMLOperators, :isv1)
-    function (f::ODEFunction)(du, u, p, t)
-        if f.f isa AbstractSciMLOperator
-            f.f(du, u, u, p, t)
-        else
-            f.f(du, u, p, t)
-        end
+function (f::ODEFunction)(du, u, p, t)
+    return if f.f isa AbstractSciMLOperator
+        f.f(du, u, u, p, t)
+    else
+        f.f(du, u, p, t)
     end
+end
 
-    function (f::ODEFunction)(u, p, t)
-        if f.f isa AbstractSciMLOperator
-            f.f(u, u, p, t)
-        else
-            f.f(u, p, t)
-        end
+function (f::ODEFunction)(u, p, t)
+    return if f.f isa AbstractSciMLOperator
+        f.f(u, u, p, t)
+    else
+        f.f(u, p, t)
     end
 end
 
@@ -3091,21 +3089,19 @@ end
 
 (f::SDEFunction)(args...) = invoke_with_despecialized_parameters(f.f, args)
 
-@static if isdefined(SciMLOperators, :isv1)
-    function (f::SDEFunction)(du, u, p, t)
-        if f.f isa AbstractSciMLOperator
-            invoke_with_despecialized_parameters(f.f, (du, u, u, p, t))
-        else
-            invoke_with_despecialized_parameters(f.f, (du, u, p, t))
-        end
+function (f::SDEFunction)(du, u, p, t)
+    return if f.f isa AbstractSciMLOperator
+        invoke_with_despecialized_parameters(f.f, (du, u, u, p, t))
+    else
+        invoke_with_despecialized_parameters(f.f, (du, u, p, t))
     end
+end
 
-    function (f::SDEFunction)(u, p, t)
-        if f.f isa AbstractSciMLOperator
-            invoke_with_despecialized_parameters(f.f, (u, u, p, t))
-        else
-            invoke_with_despecialized_parameters(f.f, (u, p, t))
-        end
+function (f::SDEFunction)(u, p, t)
+    return if f.f isa AbstractSciMLOperator
+        invoke_with_despecialized_parameters(f.f, (u, u, p, t))
+    else
+        invoke_with_despecialized_parameters(f.f, (u, p, t))
     end
 end
 
