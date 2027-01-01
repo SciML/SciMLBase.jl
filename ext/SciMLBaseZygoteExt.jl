@@ -4,7 +4,7 @@ using Zygote: Zygote, pullback
 using ZygoteRules: ZygoteRules, @adjoint, literal_getfield, literal_getproperty
 import ChainRulesCore
 using ConstructionBase: ConstructionBase
-using FillArrays: Fill, AbstractFill
+using FillArrays: Fill, Zeros, Ones
 using SciMLBase: SciMLBase, ODESolution, remake, ODEFunction,
     build_solution, EnsembleSolution, NonlinearSolution, SDEProblem
 using SymbolicIndexingInterface: symbolic_type, NotSymbolic, ArraySymbolic, variable_index,
@@ -88,7 +88,7 @@ function _merge_structural_solution_cotangent(x, sol::ODESolution)
 end
 
 # Not `AbstractArray`, which would be ambiguous with Zygote's GPU array methods.
-const _HostArray = Union{Array, RecursiveArrayTools.AbstractVectorOfArray, AbstractFill}
+const _HostArray = Union{Array, RecursiveArrayTools.AbstractVectorOfArray, Fill, Zeros, Ones}
 
 Zygote.accum(x::ODESolution, y::ODESolution) = _accum_state_only(x, y.u)
 Zygote.accum(x::ODESolution, y::_HostArray) = _accum_state_only(x, y)
