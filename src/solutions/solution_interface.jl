@@ -335,6 +335,15 @@ function SymbolicIndexingInterface.state_values(sol::AbstractTimeseriesSolution,
     for (k, v) in ss.state_map
         idxs[v] = k
     end
+    isempty(idxs) && return original
+    if original isa Number
+        stateT = promote_type(typeof(original), eltype(saved))
+        return convert(stateT, only(saved))
+    end
+    if original isa AbstractArray && saved isa AbstractArray
+        stateT = promote_type(eltype(original), eltype(saved))
+        saved = convert.(stateT, saved)
+    end
     replaced = remake_buffer(sol, original, idxs, saved)
     return replaced
 end

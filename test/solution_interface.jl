@@ -864,12 +864,31 @@ end
     # Zero saved states with scalar u0 rejects omitted reads cleanly
     f_scalar = ODEFunction((u, p, t) -> 1.0; sys = SavedObservations(), observed = obs)
     prob_scalar = ODEProblem(f_scalar, 1.0, (0.0, 2.0))
+    ss_scalar_full = SciMLBase.SavedSubsystem(prob_scalar, prob_scalar.p, 1)
+    sol_scalar_full = SciMLBase.build_solution(
+        prob_scalar, nothing, [0.0, 1.0], [2.0, 5.0];
+        saved_subsystem = ss_scalar_full,
+    )
+    @test SymbolicIndexingInterface.state_values(sol_scalar_full, 2) == 5.0
+
     _, ss_empty = SciMLBase.get_save_idxs_and_saved_subsystem(prob_scalar, Int[])
     sol_scalar = SciMLBase.build_solution(
         prob_scalar, nothing, [0.0, 1.0, 1.0], [Float64[], Float64[], Float64[]];
         saved_subsystem = ss_empty,
     )
+    @test SymbolicIndexingInterface.state_values(sol_scalar, 2) == 1.0
     @test_throws ArgumentError sol_scalar[:twice_x, 2]
+
+    prob_vec_empty = ODEProblem(
+        ODEFunction((u, p, t) -> [1.0]; sys = SavedObservations(), observed = obs),
+        [1.0], (0.0, 2.0),
+    )
+    _, ss_vec_empty = SciMLBase.get_save_idxs_and_saved_subsystem(prob_vec_empty, Int[])
+    sol_vec_empty = SciMLBase.build_solution(
+        prob_vec_empty, nothing, [0.0, 1.0], [Float64[], Float64[]];
+        saved_subsystem = ss_vec_empty,
+    )
+    @test SymbolicIndexingInterface.state_values(sol_vec_empty, 2) == [1.0]
 
     # Array-state read inside a mixed getter returns unwrapped Vector{Float64}
     empty!(seen)
