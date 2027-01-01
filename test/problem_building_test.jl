@@ -284,6 +284,13 @@ end
     @test resid[2] ≈ u0[1] + u0[2] - 1.0
 end
 
+@testset "Concrete DAE initial derivative" begin
+    deferred = (p, t) -> [1.0]
+    @test SciMLBase.isconcretedu0((; u0 = deferred, du0 = [1.0]), 0.0, (;))
+    @test !SciMLBase.isconcretedu0((; u0 = [1.0], du0 = deferred), 0.0, (;))
+    @test !SciMLBase.isconcretedu0((; u0 = [1.0], du0 = nothing), 0.0, (;))
+end
+
 @testset "DynamicalDDEFunction constructors" begin
     f1(u, h, p, t) = u
     f2(u, h, p, t) = -u
