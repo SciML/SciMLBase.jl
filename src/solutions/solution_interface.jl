@@ -335,7 +335,7 @@ function SymbolicIndexingInterface.state_values(sol::AbstractTimeseriesSolution,
     for (k, v) in ss.state_map
         idxs[v] = k
     end
-    isempty(idxs) && return original
+    isempty(idxs) && return copy(original)
     if original isa Number
         stateT = promote_type(typeof(original), eltype(saved))
         return convert(stateT, only(saved))

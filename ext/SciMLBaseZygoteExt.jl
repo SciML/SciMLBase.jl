@@ -16,6 +16,8 @@ using RecursiveArrayTools: RecursiveArrayTools, recursivecopy, recursivefill!
 # the `prob` of a solution-shaped cotangent holds zeros, or primal values (e.g.
 # from `Array(sol)`), so accumulation reads just its `u`. The result stays
 # array-shaped unless a structural tangent has something besides `u` to carry.
+# `Zygote.accum` is extended for `ODESolution` because Zygote has no public hook to
+# combine the two shapes, and its array fallback drops the problem fields.
 _is_zero_cotangent(x) = x === nothing || x isa ChainRulesCore.AbstractZero
 
 function _state_series_cotangent(x, template)

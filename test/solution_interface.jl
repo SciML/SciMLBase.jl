@@ -889,6 +889,9 @@ end
         saved_subsystem = ss_vec_empty,
     )
     @test SymbolicIndexingInterface.state_values(sol_vec_empty, 2) == [1.0]
+    SymbolicIndexingInterface.state_values(sol_vec_empty, 1)[1] = 313.0
+    @test SymbolicIndexingInterface.state_values(sol_vec_empty, 2) == [1.0]
+    @test prob_vec_empty.u0 == [1.0]
 
     # Array-state read inside a mixed getter returns unwrapped Vector{Float64}
     empty!(seen)

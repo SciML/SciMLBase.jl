@@ -6,6 +6,7 @@ using StochasticDiffEq: SOSRI
 using ChainRulesCore: ChainRulesCore
 using Zygote: Zygote
 using RecursiveArrayTools: ArrayPartition, DiffEqArray
+using SymbolicIndexingInterface: SymbolCache
 
 @testset "Nonlinear solution observed quantity gradients" begin
     @variables x w
@@ -1156,6 +1157,25 @@ end
     @test gx.u == [[0.0], [1.0]]
     @test gx.prob.u0 == [0.0, 1.0]
 
+    # Saved variables never read `u0`, so these gradients stay array-shaped
+    for loss in (s -> s[:x, 1] + s[:x, 2], s -> s[:x, 1] + s[1, 2])
+        zs = Zygote.withgradient(loss, sol_x)
+        gs = zs.grad[1]
+        @test zs.val == 7.0
+        @test gs isa AbstractArray
+        @test gs.u == [[1.0], [1.0]]
+        @test gs[2] == 1.0
+    end
+
+    zxm = Zygote.withgradient(
+        s -> s[:x, 1] + sum(SymbolicIndexingInterface.state_values(s, 2)) + s.prob.p[1], sol_x
+    )
+    gxm = zxm.grad[1]
+    @test zxm.val == 23.0
+    @test gxm.u == [[1.0], [1.0]]
+    @test gxm.prob.p == [1.0]
+    @test gxm.prob.u0 == [0.0, 1.0]
+
     zm = Zygote.withgradient(
         s -> sum(SymbolicIndexingInterface.state_values(s, 2)) + s[:x, 1] +
             s.prob.p[1] + s.prob.u0[1], sol
@@ -1165,4 +1185,68 @@ end
     @test gm.u == [[1.0, 0.0], [1.0, 1.0]]
     @test gm.prob.p == [1.0]
     @test gm.prob.u0 == [1.0, 0.0]
+end
+
+# A solution type whose `state_values` are decoded, unrelated to its `u`
+struct _DecodedZygoteSol{U, T, P, SS} <: SciMLBase.AbstractTimeseriesSolution{Float64, 2, U}
+    u::U
+    t::T
+    prob::P
+    saved_subsystem::SS
+    decoded::Vector{Vector{Float64}}
+end
+SymbolicIndexingInterface.state_values(s::_DecodedZygoteSol) = s.decoded
+function SymbolicIndexingInterface.state_values(
+        s::_DecodedZygoteSol, i::Union{Integer, CartesianIndex}
+    )
+    return s.decoded[only(Tuple(i))]
+end
+
+@testset "Projected getters differentiate a custom `state_values` accessor" begin
+    fn = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = SymbolCache([:x, :y], [:p], :t))
+    prob = ODEProblem(fn, [2.0, 9.0], (0.0, 1.0), [7.0])
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [:x])
+    decoded_solution(v) =
+        _DecodedZygoteSol([[99.0], [98.0]], [0.0, 1.0], prob, ss, [[10.0], v])
+    getter = SymbolicIndexingInterface.getsym(decoded_solution([11.0]), :(2 * x))
+
+    for i in (2, CartesianIndex(2))
+        zg = Zygote.withgradient(v -> getter(decoded_solution(v), i), [11.0])
+        @test zg.val == 22.0
+        @test zg.grad[1] == [2.0]
+    end
+    zg = Zygote.withgradient(
+        v -> SymbolicIndexingInterface.state_values(decoded_solution(v), 2)[1], [11.0]
+    )
+    @test zg.val == 11.0
+    @test zg.grad[1] == [1.0]
+end
+
+function _warm_pullback_bytes(loss, sol)
+    Zygote.pullback(loss, sol)[2](1.0)
+    back = Zygote.pullback(loss, sol)[2]
+    return @allocated back(1.0)
+end
+
+@testset "Repeated symbolic reads do not copy the state series" begin
+    n = 128
+    sys = SymbolCache([Symbol(:x, i) for i in 1:n], [:p], :t)
+    prob = ODEProblem(ODEFunction((u, p, t) -> zero(u); sys), ones(n), (0.0, 1.0), [7.0])
+    us = [fill(Float64(j), n) for j in 1:n]
+    sol = SciMLBase.build_solution(prob, nothing, collect(range(0.0, 1.0, n)), us)
+    series_bytes = @allocated map(zero, sol.u)
+    du = [j <= 4 ? [i == 1 ? 2.0 * j : 0.0 for i in 1:n] : zeros(n) for j in 1:n]
+
+    variable_loss = s -> s[:x1, 1]^2 + s[:x1, 2]^2 + s[:x1, 3]^2 + s[:x1, 4]^2
+    observed_loss = s -> (
+        s[:(1 * x1), 1]^2 + s[:(1 * x1), 2]^2 + s[:(1 * x1), 3]^2 + s[:(1 * x1), 4]^2
+    )
+    for loss in (variable_loss, observed_loss)
+        zg = Zygote.withgradient(loss, sol)
+        @test zg.val == 30.0
+        @test zg.grad[1].u == du
+        @test zg.grad[1] isa AbstractArray
+        # Each of the four reads scatters one series and is accumulated once
+        @test _warm_pullback_bytes(loss, sol) < 3 * 4 * series_bytes
+    end
 end

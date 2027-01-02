@@ -7,8 +7,8 @@ using SciMLBase: SciMLBase, AbstractODESolution, EnsembleSolution, NonlinearProb
 import ChainRulesCore
 using ConstructionBase: ConstructionBase
 import ChainRulesCore: NoTangent, AbstractZero, @non_differentiable, zero_tangent, rrule_via_ad
-using SymbolicIndexingInterface: SymbolicIndexingInterface, NotSymbolic, ArraySymbolic,
-    parameter_values, state_values, symbolic_type, variable_index
+using SymbolicIndexingInterface: SymbolicIndexingInterface, NotSymbolic, ScalarSymbolic,
+    ArraySymbolic, is_variable, parameter_values, state_values, symbolic_type, variable_index
 using RecursiveArrayTools: AbstractVectorOfArray
 
 @non_differentiable SciMLBase.checkkwargs(kwargshandle)
@@ -172,7 +172,7 @@ end
 
 function ChainRulesCore.rrule(
         ::typeof(SymbolicIndexingInterface.state_values),
-        provider::SciMLBase.SavedObservationProvider,
+        provider::SciMLBase.SavedObservationProvider{<:ODESolution},
         i::Union{Integer, CartesianIndex}
     )
     y = SymbolicIndexingInterface.state_values(provider, i)
@@ -247,7 +247,9 @@ end
 
 function _unthunk_cotangent(x)
     x = ChainRulesCore.unthunk(x)
-    if x isa AbstractArray
+    if x isa Array{<:Number}
+        return x
+    elseif x isa AbstractArray
         return map(_unthunk_cotangent, x)
     elseif x isa ChainRulesCore.StructuralTangent || x isa NamedTuple || x isa Tuple
         return map(_unthunk_cotangent, x)
@@ -306,6 +308,10 @@ function _problem_cotangent(prob, p, u0)
 end
 
 function _solution_cotangent(VA, dsol)
+    dsol = ChainRulesCore.unthunk(dsol)
+    # The `prob` of a solution-shaped cotangent holds no derivative
+    dsol isa AbstractODESolution &&
+        return _state_only_cotangent(VA, _solution_state_cotangent(VA, dsol))
     dsol = _unthunk_cotangent(dsol)
     du = _solution_state_cotangent(VA, dsol)
     dp = _solution_parameter_cotangent(VA, dsol)
@@ -366,8 +372,13 @@ function ChainRulesCore.rrule(
         sym,
         j::Integer
     )
-    _is_symbolic_selector(sym) ||
+    if !_is_symbolic_selector(sym)
         return VA[sym, j], _storage_getindex_pullback(config, VA, sym, j)
+    elseif symbolic_type(sym) === ScalarSymbolic() && is_variable(VA, sym)
+        # A saved variable reads only its storage slot, never `prob.u0`
+        idx = variable_index(SciMLBase.saved_symbol_provider(VA, true), sym)
+        return VA[sym, j], _storage_getindex_pullback(config, VA, idx, j)
+    end
     getter = SymbolicIndexingInterface.getsym(VA, sym)
     y, back = rrule_via_ad(config, getter, VA, j)
     function ODESolution_getindex_pullback(Δ)
