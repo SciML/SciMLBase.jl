@@ -893,6 +893,21 @@ end
     @test SymbolicIndexingInterface.state_values(sol_vec_empty, 2) == [1.0]
     @test prob_vec_empty.u0 == [1.0]
 
+    # A partial read allocates an index buffer and a state buffer, not a sample copy
+    syms = [Symbol(:x, i) for i in 1:1000]
+    prob_big = ODEProblem(
+        ODEFunction((u, p, t) -> u; sys = SymbolCache(syms, Symbol[], :t)),
+        zeros(1000), (0.0, 1.0),
+    )
+    _, ss_big = SciMLBase.get_save_idxs_and_saved_subsystem(prob_big, syms[1:999])
+    sol_big = SciMLBase.build_solution(
+        prob_big, nothing, [0.0], [ones(999)]; saved_subsystem = ss_big
+    )
+    read_bytes(sol) = @allocated SymbolicIndexingInterface.state_values(sol, 1)
+    read_bytes(sol_big)
+    @test read_bytes(sol_big) < 2.5 * sizeof(prob_big.u0)
+    @test SymbolicIndexingInterface.state_values(sol_big, 1) == [ones(999); 0.0]
+
     # Array-state read inside a mixed getter returns unwrapped Vector{Float64}
     empty!(seen)
     res_arr = sol[([1], :twice_x), [3, 2]]

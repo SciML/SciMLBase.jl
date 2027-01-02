@@ -342,7 +342,7 @@ function SymbolicIndexingInterface.state_values(sol::AbstractTimeseriesSolution,
     end
     if original isa AbstractArray && saved isa AbstractArray
         stateT = promote_type(eltype(original), eltype(saved))
-        saved = convert.(stateT, saved)
+        saved = convert(AbstractArray{stateT}, saved)
     end
     replaced = remake_buffer(sol, original, idxs, saved)
     return replaced
