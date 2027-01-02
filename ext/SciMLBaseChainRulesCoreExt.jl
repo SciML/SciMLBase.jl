@@ -197,7 +197,7 @@ end
 
 function ChainRulesCore.rrule(
         ::typeof(SymbolicIndexingInterface.state_values),
-        sol::AbstractTimeseriesSolution,
+        sol::ODESolution,
         i::Union{Integer, CartesianIndex}
     )
     y = SymbolicIndexingInterface.state_values(sol, i)
@@ -207,6 +207,15 @@ function ChainRulesCore.rrule(
     reconstructs = ss !== nothing && ss.state_map isa AbstractDict
     original = reconstructs ? state_values(sol.prob) : nothing
     saved_positions = reconstructs ? Set(SciMLBase.get_saved_state_idxs(ss)) : nothing
+    uses_original_state = if !reconstructs || original === nothing
+        false
+    elseif original isa Number
+        !(1 in saved_positions)
+    elseif original isa AbstractArray
+        any(pos -> !(pos in saved_positions), LinearIndices(original))
+    else
+        true
+    end
     function saved_state_values_pullback(Δ)
         Δ = ChainRulesCore.unthunk(Δ)
         dsaved = if reconstructs
@@ -216,7 +225,7 @@ function ChainRulesCore.rrule(
         end
         du = map(k -> k == slot ? dsaved : zero(sol.u[k]), eachindex(sol.u))
         dprob = NoTangent()
-        if reconstructs && original !== nothing && !_is_zero_cotangent(Δ)
+        if uses_original_state && !_is_zero_cotangent(Δ)
             doriginal = if original isa Number
                 1 in saved_positions ? zero(original) : Δ
             else
@@ -228,7 +237,9 @@ function ChainRulesCore.rrule(
             end
             dprob = ChainRulesCore.Tangent{typeof(sol.prob)}(; u0 = doriginal)
         end
-        dsol = ChainRulesCore.Tangent{typeof(sol)}(; u = du, prob = dprob)
+        dsol = _solution_cotangent(
+            sol, ChainRulesCore.Tangent{typeof(sol)}(; u = du, prob = dprob)
+        )
         return (NoTangent(), dsol, NoTangent())
     end
     return y, saved_state_values_pullback
@@ -244,13 +255,26 @@ function _unthunk_cotangent(x)
     return x
 end
 
+function _canonical_state_series(x, template, ntimes)
+    x = ChainRulesCore.unthunk(x)
+    x = x isa AbstractVectorOfArray ? x.u : x
+    template = template isa AbstractVectorOfArray ? template.u : template
+    if x isa AbstractArray{<:Number} && ndims(x) > 1 && size(x, ndims(x)) == ntimes &&
+            template isa AbstractVector && length(template) == ntimes
+        return map(eachslice(x; dims = ndims(x)), template) do slice, state
+            state isa Number ? only(slice) : copy(slice)
+        end
+    end
+    return x
+end
+
 function _solution_state_cotangent(VA, dsol)
     du_in = _field_cotangent(dsol, :u)
     if _is_zero_cotangent(du_in) && dsol isa AbstractArray && !(dsol isa AbstractODESolution)
         du_in = dsol
     end
     _is_zero_cotangent(du_in) && return map(zero, VA.u)
-    du_in = _unthunk_cotangent(du_in)
+    du_in = _canonical_state_series(_unthunk_cotangent(du_in), VA.u, length(VA.t))
     if du_in isa AbstractVector && length(du_in) == length(VA.u)
         return map(eachindex(VA.u)) do k
             δ = du_in[k]

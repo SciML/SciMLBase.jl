@@ -1097,3 +1097,72 @@ end
         m -> m[1].name === :accum, Test.detect_ambiguities(ext, Zygote; recursive = false)
     )
 end
+
+@testset "Direct state_values cotangents preserve array indexing" begin
+    fn = ODEFunction((u, p, t) -> [0.0, 0.0]; sys = _SlotZygoteSys())
+    prob = ODEProblem(fn, [2.0, 9.0], (0.0, 1.0), [7.0])
+    ts = [0.0, 1.0]
+    us = [[2.0, 9.0], [5.0, 4.0]]
+    sol = SciMLBase.build_solution(prob, nothing, ts, us)
+
+    for (loss, val, du) in (
+            (
+                s -> sum(SymbolicIndexingInterface.state_values(s, 1)) +
+                    sum(SymbolicIndexingInterface.state_values(s, 2)), 20.0,
+                [[1.0, 1.0], [1.0, 1.0]],
+            ),
+            (
+                s -> sum(SymbolicIndexingInterface.state_values(s, 2)), 9.0,
+                [[0.0, 0.0], [1.0, 1.0]],
+            ),
+            (
+                s -> sum(SymbolicIndexingInterface.state_values(s, 2)) + s[:x, 1], 11.0,
+                [[1.0, 0.0], [1.0, 1.0]],
+            ),
+        )
+        zg = Zygote.withgradient(loss, sol)
+        g = zg.grad[1]
+        @test zg.val == val
+        @test g isa AbstractArray
+        @test g.u == du
+        @test g[2] == du[1][2]
+        @test g[3] == du[2][1]
+        @test g[4] == du[2][2]
+    end
+
+    ss_r = SciMLBase.SavedSubsystem(prob, prob.p, [2, 1])
+    sol_r = SciMLBase.build_solution(
+        prob, nothing, ts, [[9.0, 2.0], [4.0, 5.0]]; saved_subsystem = ss_r
+    )
+    zr = Zygote.withgradient(
+        s -> SymbolicIndexingInterface.state_values(s, 2)[1] +
+            2.0 * SymbolicIndexingInterface.state_values(s, 2)[2], sol_r
+    )
+    gr = zr.grad[1]
+    @test zr.val == 13.0
+    @test gr isa AbstractArray
+    @test gr.u == [[0.0, 0.0], [2.0, 1.0]]
+    @test gr[2] == 0.0
+    @test gr[3] == 2.0
+    @test gr[4] == 1.0
+
+    _, ss_x = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [:x])
+    sol_x = SciMLBase.build_solution(
+        prob, nothing, ts, [[2.0], [5.0]]; saved_subsystem = ss_x
+    )
+    zx = Zygote.withgradient(s -> sum(SymbolicIndexingInterface.state_values(s, 2)), sol_x)
+    gx = zx.grad[1]
+    @test zx.val == 14.0
+    @test gx.u == [[0.0], [1.0]]
+    @test gx.prob.u0 == [0.0, 1.0]
+
+    zm = Zygote.withgradient(
+        s -> sum(SymbolicIndexingInterface.state_values(s, 2)) + s[:x, 1] +
+            s.prob.p[1] + s.prob.u0[1], sol
+    )
+    gm = zm.grad[1]
+    @test zm.val == 20.0
+    @test gm.u == [[1.0, 0.0], [1.0, 1.0]]
+    @test gm.prob.p == [1.0]
+    @test gm.prob.u0 == [1.0, 0.0]
+end
