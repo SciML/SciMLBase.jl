@@ -298,13 +298,11 @@ function _solution_u0_cotangent(VA, dsol)
     return _unthunk_cotangent(du0)
 end
 
+# A `NamedTuple`, since Zygote 0.7.11 cannot accumulate a `MutableTangent`
 function _problem_cotangent(prob, p, u0)
-    P = typeof(prob)
-    backing = NamedTuple{fieldnames(P)}(
-        ntuple(_ -> ChainRulesCore.ZeroTangent(), fieldcount(P))
-    )
-    backing = merge(backing, (; p = p, u0 = u0))
-    return ChainRulesCore.StructuralTangent{P}(backing)
+    names = fieldnames(typeof(prob))
+    backing = NamedTuple{names}(ntuple(_ -> nothing, length(names)))
+    return merge(backing, (; p, u0))
 end
 
 function _solution_cotangent(VA, dsol)

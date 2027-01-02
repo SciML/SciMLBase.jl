@@ -1238,9 +1238,8 @@ end
     du = [j <= 4 ? [i == 1 ? 2.0 * j : 0.0 for i in 1:n] : zeros(n) for j in 1:n]
 
     variable_loss = s -> s[:x1, 1]^2 + s[:x1, 2]^2 + s[:x1, 3]^2 + s[:x1, 4]^2
-    observed_loss = s -> (
-        s[:(1 * x1), 1]^2 + s[:(1 * x1), 2]^2 + s[:(1 * x1), 3]^2 + s[:(1 * x1), 4]^2
-    )
+    obs = :(1 * x1)
+    observed_loss = s -> s[obs, 1]^2 + s[obs, 2]^2 + s[obs, 3]^2 + s[obs, 4]^2
     for loss in (variable_loss, observed_loss)
         zg = Zygote.withgradient(loss, sol)
         @test zg.val == 30.0
