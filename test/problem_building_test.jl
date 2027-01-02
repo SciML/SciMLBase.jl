@@ -99,6 +99,76 @@ end
     end
 end
 
+struct WrappedSplitInitialState
+    values::Vector{Float64}
+end
+SciMLBase.prepare_initial_state(state::WrappedSplitInitialState) = state.values
+
+@testset "SplitFunction without a state" begin
+    f1! = (du, u, p, t) -> (du .= 2 .* u)
+    f2! = (du, u, p, t) -> (du .= u)
+    tspan = (0.0, 1.0)
+    for build in (ODEProblem, SplitODEProblem)
+        @testset "$build" begin
+            prob = build(SplitFunction{true}(f1!, f2!), nothing, tspan)
+            @test prob.u0 === nothing
+            @test prob.f._func_cache === nothing
+            @test isinplace(prob)
+
+            @testset "Remake with an initial state" begin
+                u0 = [1.0, 2.0]
+                remade = remake(prob; u0)
+                @test remade.problem_type === prob.problem_type
+                du = similar(u0)
+                remade.f(du, remade.u0, remade.p, first(tspan))
+                @test du == [3.0, 6.0]
+                @test u0 == [1.0, 2.0]
+                @test remade.u0 == [1.0, 2.0]
+            end
+
+            @testset "Remake with a wrapped initial state" begin
+                for options in (
+                        (; save_everystep = false),
+                        (; kwargs = (; save_everystep = false)),
+                    )
+                    u0 = [1.0, 2.0]
+                    remade = remake(prob; u0 = WrappedSplitInitialState(u0), options...)
+                    @test remade.u0 === u0
+                    @test remade.problem_type === prob.problem_type
+                    @test remade.kwargs[:save_everystep] === false
+                    du = similar(u0)
+                    remade.f(du, remade.u0, remade.p, first(tspan))
+                    @test du == [3.0, 6.0]
+                    @test u0 == [1.0, 2.0]
+                end
+            end
+
+            cache = zeros(2)
+            cached_prob = build(
+                SplitFunction{true}(f1!, f2!; _func_cache = cache), nothing, tspan
+            )
+            @test remake(cached_prob; u0 = [1.0, 2.0]).f._func_cache === cache
+
+            u0 = Dict(:x => 1.0)
+            prob = build(SplitFunction{true}(f1!, f2!), u0, tspan)
+            @test prob.f._func_cache !== u0
+            prob.f._func_cache[:x] = 2.0
+            @test u0[:x] == 1.0
+        end
+    end
+end
+
+@testset "Remake with a deferred split initial state" begin
+    f1! = (du, u, p, t) -> (du .= p .* u)
+    f2! = (du, u, p, t) -> (du .= u)
+    u0 = (p, t) -> [p, 2p]
+    prob = ODEProblem{true}(SplitFunction{true}(f1!, f2!), u0, (0.0, 0.5), 2.0)
+    remade = remake(prob; p = 3.0)
+    @test remade.u0 === u0
+    @test remade.p === 3.0
+    @test remade.f._func_cache === nothing
+end
+
 @testset "`constructorof` tests" begin
     probs = []
 
