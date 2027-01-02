@@ -147,16 +147,7 @@ function Makie.convert_arguments(
     end
 
     if plotdensity isa Makie.Automatic
-        plotdensity = min(
-            Int(1.0e5),
-            sol.tslocation == 0 ?
-                (
-                    sol.prob isa SciMLBase.AbstractDiscreteProblem ?
-                    max(1000, 100 * length(sol)) :
-                    max(1000, 10 * length(sol))
-                ) :
-                1000 * sol.tslocation
-        )
+        plotdensity = nothing
     end
 
     # Originally, in the Plots recipe, `tscale`

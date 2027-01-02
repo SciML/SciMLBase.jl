@@ -119,6 +119,27 @@ end
     end
 end
 
+@testset "dense plot draws the saved steps" begin
+    using Plots: Plots, plot
+    using Makie: Makie
+    t = [1.0, 2.0, 2.001, 2.002, 10.0]
+    u = [0.0, 0.0, 1.0, 0.0, 0.0]
+    for (ts, tspan) in (
+            (t, nothing), (t, (1.5, 3.0)), (reverse(t), nothing), (reverse(t), (3.0, 1.5)),
+        )
+        spike_prob = ODEProblem((u, p, t) -> -u, 0.0, (ts[1], ts[end]))
+        spike_sol = SciMLBase.build_solution(spike_prob, Tsit5(), ts, u; dense = true)
+        for scale in (:identity, :log10)
+            series = plot(spike_sol; tspan, xscale = scale).series_list[1]
+            @test maximum(series[:y]) == 1
+            @test issorted(series[:x]; rev = ts[1] > ts[end])
+            points = only(Makie.convert_arguments(Makie.Lines, spike_sol; tspan, tscale = scale)).args[1]
+            @test maximum(last, points) == 1
+        end
+        @test length(plot(spike_sol; tspan, plotdensity = 10).series_list[1][:x]) == 10
+    end
+end
+
 using ModelingToolkit
 using ModelingToolkit: t_nounits as tiv, D_nounits as Dt
 using Plots: Plots, plot

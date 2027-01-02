@@ -158,7 +158,7 @@ recipe:
 | Keyword | Default | Description |
 |---------|---------|-------------|
 | `denseplot` | automatic | Enabled when `sol.dense` is true or the problem is discrete, except for `AbstractRODESolution` and `SensitivityInterpolation`. |
-| `plotdensity` | `min(100_000, max(1000, 10 * length(sol.t)))` | For a complete continuous solution. The multiplier is `100` for a discrete problem; when `sol.tslocation != 0`, the uncapped density is `1000 * sol.tslocation`. |
+| `plotdensity` | `min(100_000, max(1000, 10 * length(sol.t)))` | For a complete continuous solution. The multiplier is `100` for a discrete problem; when `sol.tslocation != 0`, the uncapped density is `1000 * sol.tslocation`. With this default, the saved time points in the plotted window are drawn too, if there are at most `plotdensity` of them. |
 | `plot_analytic` | `false` | Overlay the analytical solution (requires `prob.f.analytic`). |
 
 Additionally, solutions support:
