@@ -459,16 +459,7 @@ plottable_indices(x::Number) = 1
         sol::AbstractTimeseriesSolution;
         plot_analytic = false,
         denseplot = isdenseplot(sol),
-        plotdensity = min(
-            Int(1.0e5),
-            sol.tslocation == 0 ?
-                (
-                    sol.prob isa AbstractDiscreteProblem ?
-                    max(1000, 100 * length(sol.t)) :
-                    max(1000, 10 * length(sol.t))
-                ) :
-                1000 * sol.tslocation
-        ), plotat = nothing,
+        plotdensity = nothing, plotat = nothing,
         tspan = nothing,
         vars = nothing, idxs = nothing
     )
@@ -690,6 +681,19 @@ function diffeq_to_arrays(
         plott = plotat
         plot_analytic_timeseries = nothing
     elseif denseplot
+        add_steps = plotdensity === nothing
+        if add_steps
+            plotdensity = min(
+                Int(1.0e5),
+                sol.tslocation == 0 ?
+                    (
+                        sol.prob isa AbstractDiscreteProblem ?
+                        max(1000, 100 * length(sol.t)) :
+                        max(1000, 10 * length(sol.t))
+                    ) :
+                    1000 * sol.tslocation
+            )
+        end
         # Generate the points from the plot from dense function
         if sol isa AbstractAnalyticalSolution
             tspan = sol.prob.tspan
@@ -698,6 +702,11 @@ function diffeq_to_arrays(
             plott = collect(densetspacer(sol.t[start_idx], sol.t[end_idx], plotdensity))
         else
             plott = collect(densetspacer(tspan[1], tspan[end], plotdensity))
+        end
+        # Evenly spaced points can miss features that the solver resolved with small steps
+        if add_steps && length(start_idx:end_idx) <= plotdensity
+            rev = plott[end] < plott[1]
+            unique!(sort!(append!(plott, sol.t[start_idx:end_idx]); rev))
         end
         if plot_analytic
             if sol.prob.f isa Tuple
