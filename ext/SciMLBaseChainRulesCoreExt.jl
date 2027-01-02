@@ -219,6 +219,8 @@ function ChainRulesCore.rrule(
         if reconstructs && original !== nothing && !_is_zero_cotangent(Δ)
             doriginal = if original isa Number
                 1 in saved_positions ? zero(original) : Δ
+            elseif original isa Tuple && isempty(saved_positions)
+                ChainRulesCore.ProjectTo(original)(Δ)
             else
                 raw = map(eachindex(original)) do k
                     pos = LinearIndices(original)[k]
@@ -227,7 +229,7 @@ function ChainRulesCore.rrule(
                 ChainRulesCore.ProjectTo(original)(reshape(raw, size(original)))
             end
             # Reads of saved states alone keep the gradient array-shaped
-            all(iszero, doriginal) ||
+            _is_zero_cotangent(doriginal) || all(iszero, doriginal) ||
                 (dprob = ChainRulesCore.Tangent{typeof(sol.prob)}(; u0 = doriginal))
         end
         dsol = _solution_cotangent(

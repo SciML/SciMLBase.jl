@@ -1193,6 +1193,50 @@ end
     @test gm.prob.u0 == [1.0, 0.0]
 end
 
+@testset "Direct state_values cotangents with no saved tuple states" begin
+    sys = SymbolCache(
+        [:x, :y], [:d], :t;
+        timeseries_parameters = Dict(:d => SymbolicIndexingInterface.ParameterTimeseriesIndex(1, 1)),
+    )
+    u0 = (2.0, 9.0)
+    prob = ODEProblem(ODEFunction((u, p, t) -> u; sys), u0, (0.0, 1.0), [7.0])
+    loss(s) = sum((2.0, 3.0) .* SymbolicIndexingInterface.state_values(s, 2))
+
+    @testset "save_idxs = $selection" for selection in ([:d], Int[])
+        idxs, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, selection)
+        @test isempty(idxs)
+        sol = SciMLBase.build_solution(
+            prob, nothing, [0.0, 1.0], [Float64[], Float64[]]; saved_subsystem = ss,
+        )
+
+        @testset "Direct rule" begin
+            value, back = ChainRulesCore.rrule(SymbolicIndexingInterface.state_values, sol, 2)
+            @test value === u0
+            seed = ChainRulesCore.Tangent{typeof(u0)}(2.0, 3.0)
+            _, g, _ = back(seed)
+            @test g.prob.u0 === seed
+            @test g.u == [Float64[], Float64[]]
+            _, gzero, _ = back((0.0, 0.0))
+            @test gzero isa AbstractArray
+            @test gzero.u == [Float64[], Float64[]]
+        end
+
+        @testset "Zygote" begin
+            value, back = Zygote.pullback(loss, sol)
+            @test value == 31.0
+            for scale in (1.0, 3.0, 1.0)
+                g = only(back(scale))
+                @test g.prob.u0 === (2.0 * scale, 3.0 * scale)
+                @test g.u == [Float64[], Float64[]]
+            end
+            zg = Zygote.withgradient(s -> loss(s) + sum(SymbolicIndexingInterface.state_values(s, 1)), sol)
+            @test zg.val == 42.0
+            @test zg.grad[1].prob.u0 === (3.0, 4.0)
+            @test zg.grad[1].u == [Float64[], Float64[]]
+        end
+    end
+end
+
 # A solution type whose `state_values` are decoded, unrelated to its `u`
 struct _DecodedZygoteSol{U, T, P, SS} <: SciMLBase.AbstractTimeseriesSolution{Float64, 2, U}
     u::U
