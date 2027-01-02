@@ -144,13 +144,11 @@ or other states without a saved index. Combine this with
 `SymbolicIndexingInterface.symbolic_container(u)` to distinguish saved samples
 that share the same time and state.
 
-!!! warning "Reverse-mode AD limitation"
-    Callbacks that depend on `saved_slot(u)` or
-    `SymbolicIndexingInterface.symbolic_container(u)` are supported for primal
-    evaluation and `ForwardDiff`. Existing `ODESolution` reverse-mode rules
-    (`ChainRulesCore`/`Zygote`) on `sol[sym, j]` currently differentiate the raw
-    saved state without the projected view or slot context, so they can produce
-    incorrect gradients for slot-dependent or originating-solution callbacks.
+!!! note "Reverse-mode AD"
+    The `ChainRulesCore`/`Zygote` rules for `sol[sym, j]` use the same projected
+    state, saved slot, and originating solution as primal indexing. Interpolated
+    states do not correspond to a saved sample, so `saved_slot` remains `nothing`
+    for them.
 """
 saved_slot(_) = nothing
 
@@ -326,6 +324,8 @@ function SymbolicIndexingInterface.state_values(sol::AbstractTimeseriesSolution,
     ss = get_saved_subsystem(sol)
     ss === nothing && return sol.u[i]
 
+    ss.state_map isa AbstractDict || return sol.u[i]
+
     original = state_values(sol.prob)
     saved = sol.u[i]
     if !(saved isa AbstractArray)
@@ -334,6 +334,16 @@ function SymbolicIndexingInterface.state_values(sol::AbstractTimeseriesSolution,
     idxs = similar(saved, eltype(keys(ss.state_map)))
     for (k, v) in ss.state_map
         idxs[v] = k
+    end
+    isempty(idxs) && original isa AbstractArray && return copy(original)
+    if original isa Number
+        isempty(idxs) && return original
+        stateT = promote_type(typeof(original), eltype(saved))
+        return convert(stateT, only(saved))
+    end
+    if original isa AbstractArray && saved isa AbstractArray
+        stateT = promote_type(eltype(original), eltype(saved))
+        saved = convert(AbstractArray{stateT}, saved)
     end
     replaced = remake_buffer(sol, original, idxs, saved)
     return replaced

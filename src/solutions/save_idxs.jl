@@ -343,6 +343,7 @@ helper to translate symbolic `save_idxs` into the integer state indexes passed
 to low-level save machinery.
 """
 function get_saved_state_idxs(ss::SavedSubsystem)
+    ss.state_map isa AbstractDict || return collect(ss.state_map)
     idxs = Vector{valtype(ss.state_map)}(undef, length(ss.state_map))
     for (k, v) in ss.state_map
         idxs[v] = k
@@ -519,7 +520,17 @@ function get_save_idxs_and_saved_subsystem(prob, save_idxs)
         # state variable (and every time-series parameter), in which case
         # symbolic `save_idxs` must still be translated to integer state indexes,
         # preserving the requested order, so raw symbols never leak into integer
-        # indexing. Non-symbolic `save_idxs` (e.g. `Colon`) pass through untouched.
+        # indexing. Time-series parameters do not occupy state slots and are
+        # already represented in the solution's discrete storage, so they are
+        # omitted from the integer selection. Non-symbolic `save_idxs` (e.g.
+        # `Colon`) pass through untouched.
+        if save_idxs isa AbstractArray && symbolic_type(save_idxs) == NotSymbolic()
+            save_idxs = filter(save_idxs) do sym
+                symbolic_type(sym) == NotSymbolic() ||
+                    timeseries_parameter_index(prob, sym) === nothing ||
+                    variable_index(prob, sym) !== nothing
+            end
+        end
         save_idxs = translate_symbolic_save_idxs(prob, save_idxs)
     end
 

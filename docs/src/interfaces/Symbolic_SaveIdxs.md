@@ -24,10 +24,9 @@ breaking symbolic queries.
   types. [`SciMLBase.saved_slot`](@ref) gives the original saved index even when
   samples share a time and state. It returns `nothing` for interpolation.
   Callbacks that read `saved_slot(u)` or `symbolic_container(u)` are supported
-  for primal evaluation and `ForwardDiff`. Existing `ODESolution` reverse-mode
-  AD rules (`ChainRulesCore`/`Zygote`) on `sol[sym, j]` differentiate the raw
-  saved state without the projected view or slot context and can produce
-  incorrect gradients for those callbacks.
+  for primal evaluation, `ForwardDiff`, and the `ChainRulesCore`/`Zygote`
+  reverse-mode rules for `sol[sym, j]`; those rules use the same projected
+  state, saved slot, and originating solution as primal indexing.
 - Numeric indices select columns in storage order. For example, when a solver
   stores `[y, x]` and records that order in its saved subsystem, `sol(t; idxs = 1)`
   returns the value of `y`. Both `sol(t; idxs = x)` and `sol([t])[x][1]` return

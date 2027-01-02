@@ -654,6 +654,8 @@ end
 struct SlotMixedSystem end
 SymbolicIndexingInterface.symbolic_container(::SlotMixedSystem) =
     SymbolCache([:x, :y], [:d], :t; timeseries_parameters = Dict(:d => ParameterTimeseriesIndex(1, 1)))
+SymbolicIndexingInterface.timeseries_parameter_index(::SlotMixedSystem, ::Integer) =
+    error("integer state indices are not time-series parameter names")
 SymbolicIndexingInterface.is_observed(::SlotMixedSystem, sym) = sym === :xd
 Base.getproperty(::SlotMixedSystem, sym::Symbol) =
     sym === :xd ? :(x + d) : throw(ArgumentError("Unknown observation $sym"))
@@ -840,6 +842,21 @@ end
     @test sol_mix[:xd, [3, 2]] == [23.0, 23.0]
     @test getindex.(seen_mixed, 1) == [3, 2]
 
+    all_state_idxs, ss_all_saved = SciMLBase.get_save_idxs_and_saved_subsystem(prob_mix, [:x, :y, :d])
+    @test ss_all_saved === nothing
+    @test all_state_idxs == [1, 2]
+    @test SciMLBase.get_save_idxs_and_saved_subsystem(prob_mix, [2, :d, :x]) ==
+        ([2, 1], nothing)
+
+    full_state_idxs, ss_full_states = SciMLBase.get_save_idxs_and_saved_subsystem(prob_mix, [:x, :y])
+    @test full_state_idxs == [1, 2]
+    @test SciMLBase.get_saved_state_idxs(ss_full_states) == [1, 2]
+    sol_full_states = SciMLBase.build_solution(
+        prob_mix, nothing, [0.0, 1.0], [[1.0, 9.0], [3.0, 6.0]];
+        saved_subsystem = ss_full_states,
+    )
+    @test SymbolicIndexingInterface.state_values(sol_full_states, 2) == [3.0, 6.0]
+
     # Scalar saved state values exercise SavedSlotScalar getindex and slot forwarding
     us_scalar = [1.0, 3.0, 3.0, 5.0]
     ss_scalar = SciMLBase.SavedSubsystem(prob, prob.p, 1)
@@ -851,12 +868,59 @@ end
     # Zero saved states with scalar u0 rejects omitted reads cleanly
     f_scalar = ODEFunction((u, p, t) -> 1.0; sys = SavedObservations(), observed = obs)
     prob_scalar = ODEProblem(f_scalar, 1.0, (0.0, 2.0))
+    ss_scalar_full = SciMLBase.SavedSubsystem(prob_scalar, prob_scalar.p, 1)
+    sol_scalar_full = SciMLBase.build_solution(
+        prob_scalar, nothing, [0.0, 1.0], [2.0, 5.0];
+        saved_subsystem = ss_scalar_full,
+    )
+    @test SymbolicIndexingInterface.state_values(sol_scalar_full, 2) == 5.0
+
     _, ss_empty = SciMLBase.get_save_idxs_and_saved_subsystem(prob_scalar, Int[])
     sol_scalar = SciMLBase.build_solution(
         prob_scalar, nothing, [0.0, 1.0, 1.0], [Float64[], Float64[], Float64[]];
         saved_subsystem = ss_empty,
     )
+    @test SymbolicIndexingInterface.state_values(sol_scalar, 2) == 1.0
     @test_throws ArgumentError sol_scalar[:twice_x, 2]
+
+    prob_vec_empty = ODEProblem(
+        ODEFunction((u, p, t) -> [1.0]; sys = SavedObservations(), observed = obs),
+        [1.0], (0.0, 2.0),
+    )
+    _, ss_vec_empty = SciMLBase.get_save_idxs_and_saved_subsystem(prob_vec_empty, Int[])
+    sol_vec_empty = SciMLBase.build_solution(
+        prob_vec_empty, nothing, [0.0, 1.0], [Float64[], Float64[]];
+        saved_subsystem = ss_vec_empty,
+    )
+    @test SymbolicIndexingInterface.state_values(sol_vec_empty, 2) == [1.0]
+    SymbolicIndexingInterface.state_values(sol_vec_empty, 1)[1] = 313.0
+    @test SymbolicIndexingInterface.state_values(sol_vec_empty, 2) == [1.0]
+    @test prob_vec_empty.u0 == [1.0]
+
+    for u0 in ((2.0, 9.0), nothing)
+        prob_empty = ODEProblem(f, u0, (0.0, 1.0))
+        _, ss_empty = SciMLBase.get_save_idxs_and_saved_subsystem(prob_empty, Int[])
+        sol_empty = SciMLBase.build_solution(
+            prob_empty, nothing, [0.0, 1.0], [Float64[], Float64[]];
+            saved_subsystem = ss_empty,
+        )
+        @test SymbolicIndexingInterface.state_values(sol_empty, 2) === u0
+    end
+
+    # A partial read allocates an index buffer and a state buffer, not a sample copy
+    syms = [Symbol(:x, i) for i in 1:1000]
+    prob_big = ODEProblem(
+        ODEFunction((u, p, t) -> u; sys = SymbolCache(syms, Symbol[], :t)),
+        zeros(1000), (0.0, 1.0),
+    )
+    _, ss_big = SciMLBase.get_save_idxs_and_saved_subsystem(prob_big, syms[1:999])
+    sol_big = SciMLBase.build_solution(
+        prob_big, nothing, [0.0], [ones(999)]; saved_subsystem = ss_big
+    )
+    read_bytes(sol) = @allocated SymbolicIndexingInterface.state_values(sol, 1)
+    read_bytes(sol_big)
+    @test read_bytes(sol_big) < 2.5 * sizeof(prob_big.u0)
+    @test SymbolicIndexingInterface.state_values(sol_big, 1) == [ones(999); 0.0]
 
     # Array-state read inside a mixed getter returns unwrapped Vector{Float64}
     empty!(seen)

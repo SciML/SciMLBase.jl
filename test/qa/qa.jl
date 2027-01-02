@@ -114,6 +114,7 @@ const _ei_own_internals = (
     :_checkinit_materialize_host,
     :set_mooncakeoriginator_if_mooncake,
     :DualEltypeChecker,
+    :SavedStateView, :SavedObservationProvider, :saved_position, :_slot_index,
     :_reshape, :add_labels!, :anyeltypedual, :build_linear_solution, :checkkwargs,
     :diffeq_to_arrays, :getobserved, :handle_distribution_u0, :interpret_vars,
     :isdistribution, :isdualtype,
