@@ -120,7 +120,7 @@ themselves, for an example of how this can be confusing to a user see
     x = Base.isType(x) ? x.parameters[1] : x
     return if isdualtype(x)
         :($x)
-    elseif fieldnames(x) === ()
+    elseif isabstracttype(x) || fieldnames(x) === ()
         :(Any)
     elseif counter < DUALCHECK_RECURSION_MAX
         T = diffeqmapreduce(

@@ -548,6 +548,18 @@ end
     @test prob2.A isa SMatrix{3, 3}
 end
 
+@testset "ForwardDiff state promotion with reference parameters" begin
+    u0 = [1.0]
+    @test SciMLBase.promote_u0(u0, Ref{Any}(), 0.0) === u0
+    @test SciMLBase.promote_u0(u0, Ref{Any}(2.0), 0.0) === u0
+
+    dual = ForwardDiff.Dual{:reference_parameter}(2.0, 1.0)
+    promoted = SciMLBase.promote_u0(u0, Ref(dual), 0.0)
+    @test eltype(promoted) === typeof(dual)
+    @test ForwardDiff.value(only(promoted)) == 1.0
+    @test only(ForwardDiff.partials(only(promoted))) == 0.0
+end
+
 @testset "Issue#1267: `anyeltypedual` ambiguity" begin
     ts = 0.0:0.1:10.0
     f1(t) = t - 1
