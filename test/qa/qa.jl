@@ -146,6 +146,8 @@ const _ei_nonpublic_third_party = (
     # observed-function adjoints.
     :ZygoteRuleConfig, :_pullback, :_tryreverse, :accum, :accum_param, :nt_nothing,
     :unzip,
+    # The nonlinear solution pullbacks dispatch on AContext to preserve thunks and references.
+    :AContext,
     # PartialFunctions' partially-applied function type, and the Python `list` builtin.
     :PartialFunction, :list,
 )
