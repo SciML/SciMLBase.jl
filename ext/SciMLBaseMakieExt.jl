@@ -65,6 +65,16 @@ end
 # In the recipe, we use the Makie PlotSpec API to override
 Makie.plottype(sol::SciMLBase.AbstractTimeseriesSolution) = Makie.Lines
 
+# PlotList wraps the points in PlotSpecs, which Makie's usual axis selection cannot see.
+function Makie.preferred_axis_type(plot::Makie.PlotList, ::SciMLBase.AbstractTimeseriesSolution)
+    specs = only(plot.converted[])
+    if specs isa AbstractVector{PlotSpec} &&
+            any(spec -> !isempty(spec.args) && first(spec.args) isa AbstractVector{Point3f}, specs)
+        return Makie.LScene
+    end
+    return nothing
+end
+
 function Makie.used_attributes(::Type{<:Plot}, sol::SciMLBase.AbstractTimeseriesSolution)
     return (:plot_analytic, :denseplot, :plotdensity, :plotat, :tspan, :tscale, :vars, :idxs, :scatter_discretes)
 end

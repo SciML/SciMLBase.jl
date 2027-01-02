@@ -136,8 +136,9 @@ const _ei_nonpublic_third_party = (
     # but is not marked public. `expand_dimensions` opts a type out of PointBased
     # index expansion. `ComputePipeline.is_same` is the Makie 0.24 hook that forces
     # reconversion when an `Observable` is assigned an `isequal` solution wrapper.
+    # `preferred_axis_type` is documented in Makie's Recipes / Axis Utilities.
     :Automatic, :SpecApi, :automatic, :conversion_trait, :plotsym, :plottype,
-    :expand_dimensions, :ComputePipeline, :is_same,
+    :expand_dimensions, :ComputePipeline, :is_same, :preferred_axis_type,
     # Mooncake's tangent-type interface.
     :FData, :RData, :Tangent, :MutableTangent, :NoTangent, :tangent_type,
     # Tracker / ReverseDiff tracked-value internals.
