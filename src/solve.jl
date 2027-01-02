@@ -263,7 +263,7 @@ function isconcretedu0(prob, t0, kwargs)
     return !eval_u0(prob.du0) && prob.du0 !== nothing && !isdistribution(prob.du0)
 end
 
-function get_concrete_u0(prob, isadapt, t0, kwargs)
+Base.@constprop :aggressive function get_concrete_u0(prob, isadapt, t0, kwargs)
     if eval_u0(prob.u0)
         u0 = prob.u0(prob.p, t0)
     elseif haskey(kwargs, :u0)
@@ -294,7 +294,7 @@ function get_concrete_u0(prob, isadapt, t0, kwargs)
     return _u0
 end
 
-function get_concrete_du0(prob, isadapt, t0, kwargs)
+Base.@constprop :aggressive function get_concrete_du0(prob, isadapt, t0, kwargs)
     if eval_u0(prob.du0)
         du0 = prob.du0(prob.p, t0)
     elseif haskey(kwargs, :du0)
