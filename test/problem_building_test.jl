@@ -321,11 +321,11 @@ let
     dprob = DiscreteProblem(u₀, tspan, p)
     @test dprob.tspan === (0.0, 1.0)
 
-    dprob2 = DiscreteProblem(u₀, 1.0, p)
-    @test dprob.tspan === (0.0, 1.0)
+    dprob2 = DiscreteProblem([:X => 1.0], 1.0, [:p => 1.0, :d => 0.2])
+    @test dprob2.tspan === (0.0, 1.0)
 
     dprob3 = DiscreteProblem(u₀, [0.0, 1.0], p)
-    @test dprob.tspan === (0.0, 1.0)
+    @test dprob3.tspan === (0.0, 1.0)
 
     dprob4 = DiscreteProblem{true}(nothing, nothing, p)
     dprob4b = DiscreteProblem{true}(nothing, nothing)
