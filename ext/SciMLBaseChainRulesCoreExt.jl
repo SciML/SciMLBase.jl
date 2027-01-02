@@ -367,8 +367,13 @@ function ChainRulesCore.rrule(
         return VA[sym, j], _storage_getindex_pullback(config, VA, sym, j)
     elseif symbolic_type(sym) === ScalarSymbolic() && is_variable(VA, sym)
         # A saved variable reads only its storage slot, never `prob.u0`
-        idx = variable_index(SciMLBase.saved_symbol_provider(VA, true), sym)
-        return VA[sym, j], _storage_getindex_pullback(config, VA, idx, j)
+        y = VA[sym, j] # throws for a variable that was not saved
+        ss = SciMLBase.get_saved_subsystem(VA)
+        idx = variable_index(VA, sym)
+        if ss !== nothing && ss.state_map isa AbstractDict
+            idx = ss.state_map[idx]
+        end
+        return y, _storage_getindex_pullback(config, VA, idx, j)
     end
     getter = SymbolicIndexingInterface.getsym(VA, sym)
     y, back = rrule_via_ad(config, getter, VA, j)
