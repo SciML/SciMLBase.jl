@@ -2975,21 +2975,19 @@ function (f::ODEFunction)(u, p::DespecializedParameters, t)
     return invoke_with_despecialized_parameters(f, (u, p, t), p, Val(2))
 end
 
-@static if isdefined(SciMLOperators, :isv1)
-    function (f::ODEFunction)(du, u, p, t)
-        if f.f isa AbstractSciMLOperator
-            f.f(du, u, u, p, t)
-        else
-            f.f(du, u, p, t)
-        end
+function (f::ODEFunction)(du, u, p, t)
+    return if f.f isa AbstractSciMLOperator
+        f.f(du, u, u, p, t)
+    else
+        f.f(du, u, p, t)
     end
+end
 
-    function (f::ODEFunction)(u, p, t)
-        if f.f isa AbstractSciMLOperator
-            f.f(u, u, p, t)
-        else
-            f.f(u, p, t)
-        end
+function (f::ODEFunction)(u, p, t)
+    return if f.f isa AbstractSciMLOperator
+        f.f(u, u, p, t)
+    else
+        f.f(u, p, t)
     end
 end
 
@@ -3091,21 +3089,19 @@ end
 
 (f::SDEFunction)(args...) = invoke_with_despecialized_parameters(f.f, args)
 
-@static if isdefined(SciMLOperators, :isv1)
-    function (f::SDEFunction)(du, u, p, t)
-        if f.f isa AbstractSciMLOperator
-            invoke_with_despecialized_parameters(f.f, (du, u, u, p, t))
-        else
-            invoke_with_despecialized_parameters(f.f, (du, u, p, t))
-        end
+function (f::SDEFunction)(du, u, p, t)
+    return if f.f isa AbstractSciMLOperator
+        invoke_with_despecialized_parameters(f.f, (du, u, u, p, t))
+    else
+        invoke_with_despecialized_parameters(f.f, (du, u, p, t))
     end
+end
 
-    function (f::SDEFunction)(u, p, t)
-        if f.f isa AbstractSciMLOperator
-            invoke_with_despecialized_parameters(f.f, (u, u, p, t))
-        else
-            invoke_with_despecialized_parameters(f.f, (u, p, t))
-        end
+function (f::SDEFunction)(u, p, t)
+    return if f.f isa AbstractSciMLOperator
+        invoke_with_despecialized_parameters(f.f, (u, u, p, t))
+    else
+        invoke_with_despecialized_parameters(f.f, (u, p, t))
     end
 end
 
@@ -3589,7 +3585,7 @@ end
 SplitFunction(f1, f2; kwargs...) = SplitFunction{isinplace(f2, 4)}(f1, f2; kwargs...)
 function SplitFunction{iip}(f1, f2; kwargs...) where {iip}
     return SplitFunction{iip, DEFAULT_SPECIALIZATION}(
-        ODEFunction(f1), ODEFunction{iip}(f2);
+        ODEFunction{iip}(f1), ODEFunction{iip}(f2);
         kwargs...
     )
 end
@@ -4002,25 +3998,33 @@ function SDEFunction(f, g; kwargs...)
 end
 SDEFunction(f::SDEFunction; kwargs...) = f
 
+function _check_diffusion_iip(g, iip)
+    isinplace(g, 4, "g", iip) == iip || throw(NonconformingFunctionsError(["g"]))
+    return nothing
+end
+
 @add_kwonly function SplitSDEFunction(
         f1, f2, g, mass_matrix, _func_cache, analytic, tgrad, jac,
         jvp, vjp,
-        jac_prototype, Wfact, Wfact_t, paramjac, observed,
+        jac_prototype, sparsity, Wfact, Wfact_t, paramjac, observed,
         colorvec, sys, initialization_data = nothing
     )
-    f1 = f1 isa AbstractSciMLOperator ? f1 : SDEFunction(f1)
-    f2 = SDEFunction(f2)
+    iip = isinplace(f2, 4)
+    _check_diffusion_iip(g, iip)
+    f1 = f1 isa AbstractSciMLOperator ? f1 : SDEFunction{iip}(f1, g)
+    f2 = SDEFunction{iip}(f2, g)
 
-    SplitFunction{
-        isinplace(f2), typeof(f1), typeof(f2), typeof(g), typeof(mass_matrix),
+    SplitSDEFunction{
+        iip, FullSpecialize, typeof(f1), typeof(f2), typeof(g), typeof(mass_matrix),
         typeof(_func_cache), typeof(analytic), typeof(tgrad), typeof(jac), typeof(jvp),
-        typeof(vjp),
+        typeof(vjp), typeof(jac_prototype), typeof(sparsity),
         typeof(Wfact), typeof(Wfact_t), typeof(paramjac), typeof(observed),
         typeof(colorvec),
         typeof(sys), typeof(initialization_data),
     }(
-        f1, f2, mass_matrix, _func_cache, analytic, tgrad, jac,
-        jac_prototype, Wfact, Wfact_t, paramjac, observed, colorvec, sys, initialization_data
+        f1, f2, g, mass_matrix, _func_cache, analytic, tgrad, jac, jvp, vjp,
+        jac_prototype, sparsity, Wfact, Wfact_t, paramjac, observed, colorvec, sys,
+        initialization_data
     )
 end
 
@@ -4093,8 +4097,9 @@ function SplitSDEFunction(f1, f2, g; kwargs...)
     return SplitSDEFunction{isinplace(f2, 4)}(f1, f2, g; kwargs...)
 end
 function SplitSDEFunction{iip}(f1, f2, g; kwargs...) where {iip}
+    _check_diffusion_iip(g, iip)
     return SplitSDEFunction{iip, DEFAULT_SPECIALIZATION}(
-        SDEFunction(f1, g), SDEFunction{iip}(f2, g),
+        SDEFunction{iip}(f1, g), SDEFunction{iip}(f2, g),
         g; kwargs...
     )
 end
@@ -4103,25 +4108,27 @@ SplitSDEFunction(f::SplitSDEFunction; kwargs...) = f
 @add_kwonly function DynamicalSDEFunction(
         f1, f2, g, mass_matrix, _func_cache, analytic, tgrad,
         jac, jvp, vjp,
-        jac_prototype, Wfact, Wfact_t, paramjac,
+        jac_prototype, sparsity, Wfact, Wfact_t, paramjac,
         observed, colorvec,
         sys, initialization_data = nothing
     )
-    f1 = f1 isa AbstractSciMLOperator ? f1 : SDEFunction(f1)
-    f2 = SDEFunction(f2)
+    iip = isinplace(f2, 5)
+    _check_diffusion_iip(g, iip)
+    f1 = f1 isa AbstractSciMLOperator ? f1 : SDEFunction{iip}(f1, g)
+    f2 = SDEFunction{iip}(f2, g)
 
     DynamicalSDEFunction{
-        isinplace(f2), FullSpecialize, typeof(f1), typeof(f2), typeof(g),
+        iip, FullSpecialize, typeof(f1), typeof(f2), typeof(g),
         typeof(mass_matrix),
         typeof(_func_cache), typeof(analytic), typeof(tgrad), typeof(jac),
-        typeof(jvp), typeof(vjp),
+        typeof(jvp), typeof(vjp), typeof(jac_prototype), typeof(sparsity),
         typeof(Wfact), typeof(Wfact_t), typeof(paramjac), typeof(observed),
         typeof(colorvec),
         typeof(sys), typeof(initialization_data),
     }(
         f1, f2, g, mass_matrix, _func_cache, analytic, tgrad,
-        jac, jac_prototype, Wfact, Wfact_t, paramjac, observed, colorvec, sys,
-        initialization_data
+        jac, jvp, vjp, jac_prototype, sparsity, Wfact, Wfact_t, paramjac, observed,
+        colorvec, sys, initialization_data
     )
 end
 
@@ -4194,6 +4201,7 @@ function DynamicalSDEFunction(f1, f2, g; kwargs...)
     return DynamicalSDEFunction{isinplace(f2, 5)}(f1, f2, g; kwargs...)
 end
 function DynamicalSDEFunction{iip}(f1, f2, g; kwargs...) where {iip}
+    _check_diffusion_iip(g, iip)
     return DynamicalSDEFunction{iip, DEFAULT_SPECIALIZATION}(
         SDEFunction{iip}(f1, g),
         SDEFunction{iip}(f2, g), g; kwargs...
@@ -5721,8 +5729,6 @@ __has_controljac_prototype(f) = hasfield(typeof(f), :controljac_prototype)
 __has_sparsity(f) = hasfield(typeof(f), :sparsity)
 __has_mass_matrix(f) = hasfield(typeof(f), :mass_matrix)
 __has_syms(f) = hasfield(typeof(f), :syms)
-__has_indepsym(f) = hasfield(typeof(f), :indepsym)
-__has_paramsyms(f) = hasfield(typeof(f), :paramsyms)
 __has_observed(f) = hasfield(typeof(f), :observed)
 __has_analytic(f) = hasfield(typeof(f), :analytic)
 __has_colorvec(f) = hasfield(typeof(f), :colorvec)
@@ -5754,8 +5760,6 @@ __has_equality(f) = hasfield(typeof(f), :equality)
 __has_inequality(f) = hasfield(typeof(f), :inequality)
 __has_f_prototype(f) = hasfield(typeof(f), :f_prototype)
 
-# compatibility
-has_invW(f::AbstractSciMLFunction) = false
 """
     has_analytic(f::AbstractSciMLFunction)
 
@@ -5872,16 +5876,6 @@ end
 function has_initializeprob(f::AbstractSciMLFunction)
     return __has_initializeprob(f) && f.initialization_data.initializeprob !== nothing
 end
-function has_update_initializeprob!(f::AbstractSciMLFunction)
-    return __has_update_initializeprob!(f) &&
-        f.initialization_data.update_initializeprob! !== nothing
-end
-function has_initializeprobmap(f::AbstractSciMLFunction)
-    return __has_initializeprobmap(f) && f.initialization_data.initializeprobmap !== nothing
-end
-function has_initializeprobpmap(f::AbstractSciMLFunction)
-    return __has_initializeprobpmap(f) && f.initialization_data.initializeprobpmap !== nothing
-end
 """
     has_initialization_data(f)
 
@@ -5894,29 +5888,11 @@ functions. Solvers should query this trait before using those hooks.
 function has_initialization_data(f)
     return __has_initialization_data(f) && f.initialization_data !== nothing
 end
-has_polynomialize(f) = __has_polynomialize(f) && f.polynomialize !== nothing
-has_unpolynomialize(f) = __has_unpolynomialize(f) && f.unpolynomialize !== nothing
-has_denominator(f) = __has_denominator(f) && f.denominator !== nothing
-
 function has_syms(f::AbstractSciMLFunction)
     return if __has_syms(f)
         f.syms !== nothing
     else
         !isempty(variable_symbols(f))
-    end
-end
-function has_indepsym(f::AbstractSciMLFunction)
-    return if __has_indepsym(f)
-        f.indepsym !== nothing
-    else
-        !isempty(independent_variable_symbols(f))
-    end
-end
-function has_paramsyms(f::AbstractSciMLFunction)
-    return if __has_paramsyms(f)
-        f.paramsyms !== nothing
-    else
-        !isempty(parameter_symbols(f))
     end
 end
 """

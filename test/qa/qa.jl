@@ -63,6 +63,7 @@ using Distributions
 using Enzyme
 using ForwardDiff
 using FunctionProperties
+using JLArrays
 using Makie
 using Measurements
 using MonteCarloMeasurements
@@ -86,6 +87,7 @@ using Zygote
             :SciMLBaseEnzymeExt,
             :SciMLBaseForwardDiffExt,
             :SciMLBaseFunctionPropertiesExt,
+            :SciMLBaseJLArraysExt,
             :SciMLBaseMakieExt,
             :SciMLBaseMeasurementsExt,
             :SciMLBaseMonteCarloMeasurementsExt,
@@ -109,6 +111,7 @@ end
 # is expected to wire its internals to an optional dependency.
 const _ei_own_internals = (
     :_checkinit_algebraic_rows,
+    :_checkinit_materialize_host,
     :set_mooncakeoriginator_if_mooncake,
     :DualEltypeChecker,
     :_reshape, :add_labels!, :anyeltypedual, :build_linear_solution, :checkkwargs,
@@ -142,7 +145,7 @@ const _ei_nonpublic_third_party = (
     # Zygote / ZygoteRules cotangent-accumulation internals used by the ensemble and
     # observed-function adjoints.
     :ZygoteRuleConfig, :_pullback, :_tryreverse, :accum, :accum_param, :nt_nothing,
-    :pair, :unzip,
+    :unzip,
     # PartialFunctions' partially-applied function type, and the Python `list` builtin.
     :PartialFunction, :list,
 )
