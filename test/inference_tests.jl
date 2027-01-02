@@ -66,3 +66,54 @@ end
     @test cache.p === 2.0
     @test cache.u0 == [1.0, 2.0]
 end
+
+@testset "ODEProblem iip inference" begin
+    f_oop(u, p, t) = p .* u
+    f_iip!(du, u, p, t) = (du .= p .* u; nothing)
+    f_svec(u::SVector{2}, p::SVector{2}, t) = p .* u
+    f_both(u, p, t) = p .* u
+    f_both(du, u, p, t) = (du .= p .* u; nothing)
+
+    p_oop = @inferred ODEProblem(f_oop, [1.0, 2.0], (0.0, 1.0), [0.5, 0.5])
+    @test !isinplace(p_oop)
+    @test isconcretetype(
+        only(
+            Base.return_types(
+                ODEProblem,
+                Tuple{typeof(f_oop), Vector{Float64}, Tuple{Float64, Float64}, Vector{Float64}},
+            )
+        )
+    )
+
+    p_iip = @inferred ODEProblem(f_iip!, [1.0, 2.0], (0.0, 1.0), [0.5, 0.5])
+    @test isinplace(p_iip)
+    @test isconcretetype(
+        only(
+            Base.return_types(
+                ODEProblem,
+                Tuple{typeof(f_iip!), Vector{Float64}, Tuple{Float64, Float64}, Vector{Float64}},
+            )
+        )
+    )
+
+    p_svec = @inferred ODEProblem(f_svec, SVector(1.0, 2.0), (0.0, 1.0), SVector(0.5, 0.5))
+    @test !isinplace(p_svec)
+    @test isconcretetype(
+        only(
+            Base.return_types(
+                ODEProblem,
+                Tuple{
+                    typeof(f_svec), SVector{2, Float64}, Tuple{Float64, Float64},
+                    SVector{2, Float64},
+                },
+            )
+        )
+    )
+
+    p_both = @inferred ODEProblem(f_both, [1.0, 2.0], (0.0, 1.0), [0.5, 0.5])
+    @test isinplace(p_both)
+
+    # ComposedFunction delegates arity to its inner function rather than its varargs call method.
+    p_comp = ODEProblem(identity ∘ f_oop, [1.0, 2.0], (0.0, 1.0), [0.5, 0.5])
+    @test !isinplace(p_comp)
+end

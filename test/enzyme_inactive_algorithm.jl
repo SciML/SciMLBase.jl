@@ -45,3 +45,22 @@ end
     Enzyme.autodiff(Reverse, Const(loss), Active, Duplicated([1.0, 2.0], db))
     @test db == [2.0, 2.0]
 end
+
+@testset "Diagnostic and keyword validation hooks are Enzyme-inactive" begin
+    @test EnzymeRules.is_inactive_from_sig(Tuple{typeof(SciMLBase.check_error), Any})
+    @test EnzymeRules.is_inactive_from_sig(Tuple{typeof(SciMLBase.report_integrator_failure), Any, Val{:dt_NaN}})
+    @test EnzymeRules.is_inactive_from_sig(Tuple{typeof(SciMLBase.checkkwargs), Any})
+    @test EnzymeRules.is_inactive_from_sig(Tuple{typeof(Core.kwcall), NamedTuple{(:abstol,), Tuple{Float64}}, typeof(SciMLBase.checkkwargs), Any})
+    @test EnzymeRules.is_inactive_from_sig(Tuple{typeof(SciMLBase.warn_controller_kwargs), Any})
+end
+
+@testset "ODEProblem inference when isinplace is runtime-determined" begin
+    f_oop(u, p, t) = p .* u
+    # Passing `f` through a Ref prevents constant folding of `isinplace(f, 4)`.
+    build_prob(f_ref, u0, p) = ODEProblem(f_ref[], u0, (0.0, 1.0), p)
+    rt = Core.Compiler.return_type(
+        build_prob, Tuple{Base.RefValue{typeof(f_oop)}, Vector{Float64}, Vector{Float64}}
+    )
+    @test rt !== Any
+    @test rt <: ODEProblem
+end

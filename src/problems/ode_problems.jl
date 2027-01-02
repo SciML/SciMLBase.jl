@@ -259,12 +259,40 @@ function ODEProblem(f::SplitFunction, u0, tspan, args...; kwargs...)
     return ODEProblem{iip}(f, u0, tspan, args...; kwargs...)
 end
 
+@inline function _is_rcall_func(f)
+    F = typeof(f)
+    return (hasfield(F, :r) && fieldtype(F, :r) isa DataType && fieldtype(F, :r).name.name === :RObject) ||
+        (F isa DataType && F.name.name === :RFunction)
+end
+
+@inline function _infer_ode_isinplace(f, u0, p, tspan)
+    if !(f isa AbstractSciMLFunction) &&
+            !(f isa ComposedFunction) &&
+            !_is_rcall_func(f) &&
+            !(f isa RuntimeGeneratedFunctions.RuntimeGeneratedFunction) &&
+            !(f isa FunctionWrappersWrappers.FunctionWrappersWrapper) &&
+            tspan isa Tuple && !isempty(tspan)
+        t0 = first(tspan)
+        if applicable(f, u0, u0, p, t0)
+            return true
+        elseif applicable(f, u0, p, t0)
+            return false
+        end
+    end
+    return isinplace(f, 4)
+end
+
 function ODEProblem(f, u0, tspan, p = NullParameters(); kwargs...)
-    iip = isinplace(f, 4)
     _u0 = prepare_initial_state(u0)
     _tspan = promote_tspan(tspan)
-    _f = ODEFunction{iip, DEFAULT_SPECIALIZATION}(f)
-    return ODEProblem(_f, _u0, _tspan, p; kwargs...)
+    iip = _infer_ode_isinplace(f, _u0, p, _tspan)
+    return if iip
+        _f = ODEFunction{true, DEFAULT_SPECIALIZATION}(f)
+        ODEProblem(_f, _u0, _tspan, p; kwargs...)
+    else
+        _f = ODEFunction{false, DEFAULT_SPECIALIZATION}(f)
+        ODEProblem(_f, _u0, _tspan, p; kwargs...)
+    end
 end
 
 """
