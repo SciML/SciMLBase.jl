@@ -4,6 +4,25 @@ using Aqua
 using SciMLTesting
 using Pkg
 
+@testset "Problem show methods load without overwrites" begin
+    project = dirname(Base.active_project())
+    cmd = `$(Base.julia_cmd()) --startup-file=no --compiled-modules=no --warn-overwrite=yes --project=$project -e 'using SciMLBase'`
+    mktemp() do _, stderr_io
+        loaded = success(pipeline(cmd; stderr = stderr_io))
+        seekstart(stderr_io)
+        diagnostics = readlines(stderr_io)
+        loaded || foreach(println, diagnostics)
+        @test loaded
+        overwrites = filter(diagnostics) do line
+            return occursin(
+                r"Method definition show\(IO, .*Problem.*\) in module SciMLBase\b.*\boverwritten\b",
+                line
+            )
+        end
+        @test isempty(overwrites)
+    end
+end
+
 # yes this is horrible, we'll fix it when Pkg or Base provides a decent API
 manifest = Pkg.Types.EnvCache().manifest
 # these are good sentinels to test whether someone has added a heavy SciML package to the test deps
