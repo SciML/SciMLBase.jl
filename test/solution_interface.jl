@@ -10,6 +10,39 @@ using SymbolicIndexingInterface:
     get_parameter_timeseries_collection,
     is_observed, is_parameter_timeseries, is_variable
 
+@testset "Projected parameter clock key types" begin
+    clocks = Dict(
+        :p => ParameterTimeseriesIndex(:event, 1),
+        :p2 => ParameterTimeseriesIndex(:event, 2),
+        :q => ParameterTimeseriesIndex(2, 1),
+        :q2 => ParameterTimeseriesIndex(2, 2),
+    )
+    sys = SymbolCache([:x, :y], [:p, :p2, :q, :q2], :t; timeseries_parameters = clocks)
+    f = ODEFunction((u, p, t) -> u; sys)
+    prob = ODEProblem(f, [3.0, 4.0], (0.0, 1.0), zeros(4))
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [:y, :p, :q])
+    for (sym, clock) in ((:p, :event), (:q, 2))
+        expected = ParameterTimeseriesIndex(clock, (1, 1))
+        actual = ss.timeseries_params_map[clocks[sym]]
+        @test typeof(actual) === typeof(expected)
+        @test actual == expected
+        @test Dict(actual => sym)[expected] == sym
+    end
+end
+
+@testset "Concrete projected parameter index type for integer clocks" begin
+    clocks = Dict(
+        :p => ParameterTimeseriesIndex(1, (1, 1)),
+        :p2 => ParameterTimeseriesIndex(1, (1, 2)),
+    )
+    sys = SymbolCache([:x, :y], [:p, :p2], :t; timeseries_parameters = clocks)
+    f = ODEFunction((u, p, t) -> u; sys)
+    prob = ODEProblem(f, [3.0, 4.0], (0.0, 1.0), zeros(2))
+    _, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, [:y, :p])
+    @test isconcretetype(valtype(ss.timeseries_params_map))
+    @test valtype(ss.timeseries_params_map) === ParameterTimeseriesIndex{Int, NTuple{2, Int}}
+end
+
 struct ConvertibleRetcode
     value::ReturnCode.T
 end
