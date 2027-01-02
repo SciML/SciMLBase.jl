@@ -654,6 +654,8 @@ end
 struct SlotMixedSystem end
 SymbolicIndexingInterface.symbolic_container(::SlotMixedSystem) =
     SymbolCache([:x, :y], [:d], :t; timeseries_parameters = Dict(:d => ParameterTimeseriesIndex(1, 1)))
+SymbolicIndexingInterface.timeseries_parameter_index(::SlotMixedSystem, ::Integer) =
+    error("integer state indices are not time-series parameter names")
 SymbolicIndexingInterface.is_observed(::SlotMixedSystem, sym) = sym === :xd
 Base.getproperty(::SlotMixedSystem, sym::Symbol) =
     sym === :xd ? :(x + d) : throw(ArgumentError("Unknown observation $sym"))
@@ -843,6 +845,8 @@ end
     all_state_idxs, ss_all_saved = SciMLBase.get_save_idxs_and_saved_subsystem(prob_mix, [:x, :y, :d])
     @test ss_all_saved === nothing
     @test all_state_idxs == [1, 2]
+    @test SciMLBase.get_save_idxs_and_saved_subsystem(prob_mix, [2, :d, :x]) ==
+        ([2, 1], nothing)
 
     full_state_idxs, ss_full_states = SciMLBase.get_save_idxs_and_saved_subsystem(prob_mix, [:x, :y])
     @test full_state_idxs == [1, 2]

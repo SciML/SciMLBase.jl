@@ -526,7 +526,8 @@ function get_save_idxs_and_saved_subsystem(prob, save_idxs)
         # `Colon`) pass through untouched.
         if save_idxs isa AbstractArray && symbolic_type(save_idxs) == NotSymbolic()
             save_idxs = filter(save_idxs) do sym
-                timeseries_parameter_index(prob, sym) === nothing ||
+                symbolic_type(sym) == NotSymbolic() ||
+                    timeseries_parameter_index(prob, sym) === nothing ||
                     variable_index(prob, sym) !== nothing
             end
         end
