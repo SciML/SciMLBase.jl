@@ -113,7 +113,6 @@ if VERSION < v"1.12"
         # for Zygote. It can be re-enabled for other backends if they are tested here.
         if split
             continue
-            @test_broken false
         end
         sys = mtkcompile(lotka_volterra_sys; split)
         prob = ODEProblem(sys, [], (0.0, 10.0))

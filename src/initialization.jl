@@ -232,15 +232,33 @@ _vec(v::AbstractVector) = v
 # Check residual against abstol. Scalar abstol uses the usual scalar residual
 # norm; array abstol uses a weighted residual (componentwise / abstol) so vector
 # tolerances do not MethodError on `normresid > abstol` (OrdinaryDiffEq #1214).
+# Opt in only when Array(x) can transfer the data without launching kernels.
+_checkinit_materialize_host(::Any) = false
+_checkinit_host_copy(x) = _checkinit_materialize_host(typeof(x)) ? Array(x) : x
+
+@inline function _checkinit_normresid(resid, integrator, t)
+    if isdefined(integrator.opts, :internalnorm)
+        return integrator.opts.internalnorm(resid, t)
+    end
+    return norm(_checkinit_host_copy(resid))
+end
 @inline function exceeds_checkinit_abstol(resid, abstol::Number, integrator, t)
-    normresid = isdefined(integrator.opts, :internalnorm) ?
-        integrator.opts.internalnorm(resid, t) : norm(resid)
-    return normresid > abstol
+    return _checkinit_normresid(resid, integrator, t) > abstol
 end
 @inline function exceeds_checkinit_abstol(resid, abstol, integrator, t)
-    weighted = isdefined(integrator.opts, :internalnorm) ?
-        integrator.opts.internalnorm(resid ./ abstol, t) : norm(resid ./ abstol)
-    return weighted > 1
+    host = _checkinit_host_copy(resid)
+    if isdefined(integrator.opts, :internalnorm)
+        if host === resid
+            weighted = resid ./ abstol
+        else
+            weighted = host ./ _checkinit_host_copy(abstol)
+            if weighted isa AbstractArray
+                weighted = ArrayInterface.restructure(resid, weighted)
+            end
+        end
+        return integrator.opts.internalnorm(weighted, t) > 1
+    end
+    return norm(host ./ _checkinit_host_copy(abstol)) > 1
 end
 
 function _checkinit_algebraic_rows(M)
@@ -251,7 +269,7 @@ function _checkinit_algebraic_rows(M)
 end
 
 function _checkinit_algebraic_rows(M::LinearAlgebra.Diagonal)
-    d = parent(M)
+    d = _checkinit_host_copy(parent(M))
     return any(iszero, d) ? convert(Vector{Bool}, map(iszero, d)) : nothing
 end
 
@@ -281,15 +299,18 @@ function get_initial_values(
     algebraic_eqs === nothing && return u0, p, true
     update_coefficients!(M, u0, p, t)
     tmp = evaluate_f(integrator, prob, f, isinplace, u0, p, t)
-    if tmp isa AbstractArray && !ArrayInterface.fast_scalar_indexing(tmp)
+    if tmp isa AbstractArray && !_checkinit_materialize_host(typeof(tmp)) &&
+            !ArrayInterface.fast_scalar_indexing(tmp)
         algebraic_eqs = copyto!(similar(_vec(tmp), Bool), algebraic_eqs)
     end
-    tmp = ArrayInterface.restructure(tmp, algebraic_eqs .* _vec(tmp))
+    host = _checkinit_host_copy(tmp)
+    masked = ArrayInterface.restructure(host, algebraic_eqs .* _vec(host))
+    if _checkinit_materialize_host(typeof(tmp)) && isdefined(integrator.opts, :internalnorm)
+        masked = ArrayInterface.restructure(tmp, masked)
+    end
 
-    if exceeds_checkinit_abstol(tmp, abstol, integrator, t)
-        normresid = isdefined(integrator.opts, :internalnorm) ?
-            integrator.opts.internalnorm(tmp, t) : norm(tmp)
-        throw(CheckInitFailureError(normresid, abstol, true))
+    if exceeds_checkinit_abstol(masked, abstol, integrator, t)
+        throw(CheckInitFailureError(_checkinit_normresid(masked, integrator, t), abstol, true))
     end
     return u0, p, true
 end
@@ -305,9 +326,7 @@ function get_initial_values(
     resid = evaluate_f(integrator, prob, f, isinplace, u0, p, t)
 
     if exceeds_checkinit_abstol(resid, abstol, integrator, t)
-        normresid = isdefined(integrator.opts, :internalnorm) ?
-            integrator.opts.internalnorm(resid, t) : norm(resid)
-        throw(CheckInitFailureError(normresid, abstol, false))
+        throw(CheckInitFailureError(_checkinit_normresid(resid, integrator, t), abstol, false))
     end
     return u0, p, true
 end

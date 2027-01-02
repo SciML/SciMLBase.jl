@@ -24,7 +24,7 @@ To turn it off globally within the active project you can execute the following 
 ```julia
 using Preferences, UUIDs
 set_preferences!(
-    UUID("1dea7af3-3e70-54e6-95c3-0bf5283fa5ed"), "PerformanceWarnings" => false
+    UUID("0bca4576-84f4-4d90-8ffe-ffa030f20462"), "PerformanceWarnings" => false
 )
 ```
 """

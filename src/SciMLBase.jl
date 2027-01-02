@@ -45,7 +45,6 @@ using FindFirstFunctions: Guesser, GuesserHint, KIND_BRACKET_GALLOP, searchsorte
 
 import Logging, ArrayInterface, Random
 using LoggingExtras: ActiveFilteredLogger
-import IteratorInterfaceExtensions
 import CommonSolve
 import CommonSolve: solve, init, step!, solve!
 import FunctionWrappersWrappers
@@ -2366,7 +2365,7 @@ export cache_operator, concretize, has_adjoint, has_concretization, has_exp, has
 @public interp_summary, getindepsym, getindepsym_defaultt,
     calculate_solution_errors!, initialize_dae!, symbolic_interpolation,
     has_symbolic_idxs
-@public get_saved_subsystem, SavedSubsystem, get_saved_state_idxs,
+@public get_saved_subsystem, SavedSubsystem, get_saved_state_idxs, saved_slot,
     SavedSubsystemWithFallback, get_save_idxs_and_saved_subsystem,
     create_parameter_timeseries_collection, get_saveable_values, save_discretes!,
     wrap_sol, pde_index_cotangent, pde_call_cotangent
