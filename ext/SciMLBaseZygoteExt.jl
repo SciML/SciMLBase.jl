@@ -9,7 +9,6 @@ using SciMLBase: SciMLBase, ODESolution, remake, ODEFunction,
 using SymbolicIndexingInterface: symbolic_type, NotSymbolic, ArraySymbolic, variable_index,
     is_observed, observed, parameter_values, state_values, current_time
 using RecursiveArrayTools: RecursiveArrayTools, recursivecopy, recursivefill!
-import SciMLStructures
 
 # SciML problem types are mutable structs, so Zygote routes their field-access
 # cotangents through the per-`Context` mutable-struct accumulator (`grad_mut`),
@@ -164,14 +163,6 @@ function obs_grads(VA, sym, obs_idx, Δ)
     end
     Δreduced = reduce(hcat, Δ)
     Δobs = eachrow(Δreduced[obs_idx, :])
-    return back(Δobs)
-end
-
-function obs_grads2(VA::SciMLBase.NonlinearSolution, sym, obs_idx, Δ)
-    y, back = Zygote.pullback(VA) do sol
-        getindex.(Ref(sol), sym[obs_idx])
-    end
-    Δobs = Δ[obs_idx, :]
     return back(Δobs)
 end
 

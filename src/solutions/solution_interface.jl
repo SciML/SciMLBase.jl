@@ -135,19 +135,106 @@ function SymbolicIndexingInterface.variable_index(provider::SavedSymbolProvider,
     return saved_position(provider, i)
 end
 
+"""
+    saved_slot(u) -> Union{Int, Nothing}
+
+Return the original saved index for a projected state passed to an observed function
+on a solution with a [`SavedSubsystem`](@ref). Return `nothing` for interpolation
+or other states without a saved index. Combine this with
+`SymbolicIndexingInterface.symbolic_container(u)` to distinguish saved samples
+that share the same time and state.
+
+!!! warning "Reverse-mode AD limitation"
+    Callbacks that depend on `saved_slot(u)` or
+    `SymbolicIndexingInterface.symbolic_container(u)` are supported for primal
+    evaluation and `ForwardDiff`. Existing `ODESolution` reverse-mode rules
+    (`ChainRulesCore`/`Zygote`) on `sol[sym, j]` currently differentiate the raw
+    saved state without the projected view or slot context, so they can produce
+    incorrect gradients for slot-dependent or originating-solution callbacks.
+"""
+saved_slot(_) = nothing
+
 # An observed function can depend on states that are not in its name.
 # Check the actual reads and never substitute u0 for an omitted state.
-struct SavedStateView{T, N, V, P} <: AbstractArray{T, N}
+struct SavedStateView{T, N, V, P, S, I <: Union{Nothing, Int}} <: AbstractArray{T, N}
     values::V
     provider::P
+    sol::S
     dims::NTuple{N, Int}
+    slot::I
 end
 
 Base.IndexStyle(::Type{<:SavedStateView}) = IndexLinear()
 Base.size(u::SavedStateView) = u.dims
 Base.getindex(u::SavedStateView, i::Int) = u.values[saved_position(u.provider, i)]
+SymbolicIndexingInterface.symbolic_container(u::SavedStateView) = u.sol
+saved_slot(u::SavedStateView) = u.slot
 
-function observed_state(provider, values)
+struct SavedSlotValue{V, S}
+    values::V
+    slot::Int
+    sol::S
+end
+
+Base.@propagate_inbounds Base.getindex(u::SavedSlotValue, I...) = u.values[I...]
+
+_slot_index(sol, i::Integer) = Int(i)
+_slot_index(sol, i::CartesianIndex{1}) = only(Tuple(i))
+function _slot_index(sol, i::CartesianIndex)
+    samples = hasfield(typeof(sol), :u) ? sol.u : state_values(sol)
+    return LinearIndices(samples)[i]
+end
+
+struct SavedObservationProvider{S <: AbstractTimeseriesSolution}
+    sol::S
+end
+
+SymbolicIndexingInterface.is_timeseries(::Type{SavedObservationProvider{S}}) where {S} =
+    SymbolicIndexingInterface.is_timeseries(S)
+SymbolicIndexingInterface.is_parameter_timeseries(::Type{SavedObservationProvider{S}}) where {S} =
+    is_parameter_timeseries(S)
+SymbolicIndexingInterface.symbolic_container(p::SavedObservationProvider) = p.sol
+SymbolicIndexingInterface.parameter_values(p::SavedObservationProvider) = parameter_values(p.sol)
+SymbolicIndexingInterface.parameter_values(p::SavedObservationProvider, i) =
+    parameter_values(p.sol, i)
+SymbolicIndexingInterface.current_time(p::SavedObservationProvider) = current_time(p.sol)
+SymbolicIndexingInterface.current_time(p::SavedObservationProvider, i) = current_time(p.sol, i)
+SymbolicIndexingInterface.current_time(p::SavedObservationProvider, ::Colon) = current_time(p.sol)
+SymbolicIndexingInterface.get_history_function(p::SavedObservationProvider) =
+    get_history_function(p.sol)
+SymbolicIndexingInterface.get_parameter_timeseries_collection(p::SavedObservationProvider) =
+    get_parameter_timeseries_collection(p.sol)
+
+function SymbolicIndexingInterface.state_values(p::SavedObservationProvider)
+    vals = state_values(p.sol)
+    return map(i -> SavedSlotValue(vals[i], _slot_index(p.sol, i), p.sol), eachindex(vals))
+end
+function SymbolicIndexingInterface.state_values(p::SavedObservationProvider, i::Union{Integer, CartesianIndex})
+    return SavedSlotValue(state_values(p.sol, i), _slot_index(p.sol, i), p.sol)
+end
+SymbolicIndexingInterface.state_values(p::SavedObservationProvider, ::Colon) = state_values(p)
+
+struct SavedSolutionGetter{G}
+    getter::G
+end
+
+(g::SavedSolutionGetter)(sol::AbstractTimeseriesSolution, args...) =
+    g.getter(SavedObservationProvider(sol), args...)
+(g::SavedSolutionGetter)(prob, args...) = g.getter(prob, args...)
+
+function _has_saved_observed(sol, sym)
+    st = symbolic_type(sym)
+    if st === ArraySymbolic() && (is_variable(sol, sym) || is_parameter(sol, sym))
+        return false
+    end
+    if st !== NotSymbolic() && is_observed(sol, sym)
+        return ContinuousTimeseries() in get_all_timeseries_indexes(sol, sym)
+    end
+    return (st === ArraySymbolic() || st === NotSymbolic() && sym isa Union{AbstractArray, Tuple, NamedTuple}) &&
+        any(Base.Fix1(_has_saved_observed, sol), sym)
+end
+
+function observed_state(provider, values, slot, sol)
     original = state_values(provider.sol.prob)
     original === nothing && return nothing
     if length(provider.positions) == length(original)
@@ -158,8 +245,10 @@ function observed_state(provider, values)
         end
         return map(i -> values[provider.positions[i]], LinearIndices(original))
     end
-    return SavedStateView{eltype(values), ndims(original), typeof(values), typeof(provider)}(
-        values, provider, size(original)
+    return SavedStateView{
+        eltype(values), ndims(original), typeof(values), typeof(provider), typeof(sol), typeof(slot),
+    }(
+        values, provider, sol, size(original), slot
     )
 end
 
@@ -172,30 +261,41 @@ function check_expression_states(provider, sym)
     return nothing
 end
 
-function SymbolicIndexingInterface.observed(provider::SavedSymbolProvider, sym)
-    f = SymbolicIndexingInterface.observed(provider.sol, sym)
-    # A SymbolCache expression lists its dependencies explicitly. Check them
-    # once so a user-supplied expression evaluator can dispatch on the
-    # original concrete state type even when only some states were saved.
+function saved_observed_state(provider, sym)
+    # SymbolCache expressions list their dependencies, so they can use the concrete state
+    # after checking that every dependency was saved.
     if sym isa Expr && get_root_indp(provider.sol.prob) isa SymbolicIndexingInterface.SymbolCache
         check_expression_states(provider, sym)
-        provider.compact || return f
+        provider.compact || return (u, slot, sol) -> u
         original = state_values(provider.sol.prob)
         if original isa AbstractVector
             indices = get_saved_state_idxs(get_saved_subsystem(provider.sol))
-            return (u, args...) -> begin
-                data = isempty(indices) ? copy(original) :
-                    remake_buffer(provider.sol, original, indices, u isa Number ? [u] : u)
-                f(data, args...)
-            end
+            return (u, slot, sol) -> isempty(indices) ? copy(original) :
+                remake_buffer(provider.sol, original, indices, u isa Number ? [u] : u)
         end
     end
-    return (u, args...) -> f(observed_state(provider, u), args...)
+    return (u, slot, sol) -> observed_state(provider, u, slot, sol)
+end
+
+_saved_observed_args(provider, u) = (u, nothing, provider.sol)
+_saved_observed_args(provider, u::SavedSlotValue) = (u.values, u.slot, u.sol)
+
+function SymbolicIndexingInterface.observed(provider::SavedSymbolProvider, sym)
+    f = SymbolicIndexingInterface.observed(provider.sol, sym)
+    project = saved_observed_state(provider, sym)
+    return (u, args...) -> f(project(_saved_observed_args(provider, u)...), args...)
 end
 
 function SymbolicIndexingInterface.getsym(sol::AbstractTimeseriesSolution, sym; kwargs...)
     provider = saved_symbol_provider(sol, false)
-    return invoke(getsym, Tuple{Any, Any}, provider, sym; kwargs...)
+    getter = invoke(getsym, Tuple{Any, Any}, provider, sym; kwargs...)
+    if provider isa SavedSymbolProvider && _has_saved_observed(sol, sym)
+        original = state_values(provider.sol.prob)
+        if original !== nothing && length(provider.positions) != length(original)
+            return SavedSolutionGetter(getter)
+        end
+    end
+    return getter
 end
 
 for fn in [
