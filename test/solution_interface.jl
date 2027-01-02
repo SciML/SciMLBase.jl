@@ -893,6 +893,16 @@ end
     @test SymbolicIndexingInterface.state_values(sol_vec_empty, 2) == [1.0]
     @test prob_vec_empty.u0 == [1.0]
 
+    for u0 in ((2.0, 9.0), nothing)
+        prob_empty = ODEProblem(f, u0, (0.0, 1.0))
+        _, ss_empty = SciMLBase.get_save_idxs_and_saved_subsystem(prob_empty, Int[])
+        sol_empty = SciMLBase.build_solution(
+            prob_empty, nothing, [0.0, 1.0], [Float64[], Float64[]];
+            saved_subsystem = ss_empty,
+        )
+        @test SymbolicIndexingInterface.state_values(sol_empty, 2) === u0
+    end
+
     # A partial read allocates an index buffer and a state buffer, not a sample copy
     syms = [Symbol(:x, i) for i in 1:1000]
     prob_big = ODEProblem(
