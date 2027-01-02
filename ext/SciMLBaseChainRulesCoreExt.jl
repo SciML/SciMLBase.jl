@@ -291,13 +291,6 @@ function _solution_u0_cotangent(VA, dsol)
     return _unthunk_cotangent(du0)
 end
 
-# A `NamedTuple`, since Zygote 0.7.11 cannot accumulate a `MutableTangent`
-function _problem_cotangent(prob, p, u0)
-    names = fieldnames(typeof(prob))
-    backing = NamedTuple{names}(ntuple(_ -> nothing, length(names)))
-    return merge(backing, (; p, u0))
-end
-
 function _solution_cotangent(VA, dsol)
     dsol = ChainRulesCore.unthunk(dsol)
     # The `prob` of a solution-shaped cotangent holds no derivative
@@ -312,7 +305,8 @@ function _solution_cotangent(VA, dsol)
             dp = zero_tangent(parameter_values(VA.prob))
         end
         _is_zero_cotangent(du0) && (du0 = zero_tangent(VA.prob.u0))
-        dprob = _problem_cotangent(VA.prob, dp, du0)
+        # Not a `MutableTangent`, which Zygote 0.7.11 cannot accumulate
+        dprob = ChainRulesCore.Tangent{typeof(VA.prob)}(; p = dp, u0 = du0)
         return ChainRulesCore.Tangent{typeof(VA)}(; u = du, prob = dprob)
     end
     return _state_only_cotangent(VA, du)
