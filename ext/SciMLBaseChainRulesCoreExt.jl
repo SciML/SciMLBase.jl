@@ -72,6 +72,19 @@ end
 
 _is_zero_cotangent(x) = x === nothing || x isa AbstractZero
 
+_is_zero_state_cotangent(x) = _is_zero_cotangent(x)
+_is_zero_state_cotangent(x::Number) = iszero(x)
+_is_zero_state_cotangent(x::AbstractArray{<:Number}) = all(iszero, x)
+_is_zero_state_cotangent(x::Union{Tuple, NamedTuple, AbstractArray}) = all(_is_zero_state_cotangent, x)
+_is_zero_state_cotangent(x::AbstractDict) = all(_is_zero_state_cotangent, values(x))
+_is_zero_state_cotangent(x::ChainRulesCore.AbstractThunk) = _is_zero_state_cotangent(ChainRulesCore.unthunk(x))
+function _is_zero_state_cotangent(x::ChainRulesCore.Tangent)
+    return all(key -> _is_zero_state_cotangent(x[key]), keys(x))
+end
+function _is_zero_state_cotangent(x::ChainRulesCore.MutableTangent)
+    return all(key -> _is_zero_state_cotangent(getproperty(x, key)), propertynames(x))
+end
+
 function _add_cotangent(a, b)
     a = ChainRulesCore.unthunk(a)
     b = ChainRulesCore.unthunk(b)
@@ -219,7 +232,7 @@ function ChainRulesCore.rrule(
         if reconstructs && original !== nothing && !_is_zero_cotangent(Δ)
             doriginal = if original isa Number
                 1 in saved_positions ? zero(original) : Δ
-            elseif original isa Tuple && isempty(saved_positions)
+            elseif isempty(saved_positions) && !(original isa AbstractArray)
                 ChainRulesCore.ProjectTo(original)(Δ)
             else
                 raw = map(eachindex(original)) do k
@@ -229,7 +242,7 @@ function ChainRulesCore.rrule(
                 ChainRulesCore.ProjectTo(original)(reshape(raw, size(original)))
             end
             # Reads of saved states alone keep the gradient array-shaped
-            _is_zero_cotangent(doriginal) || all(iszero, doriginal) ||
+            _is_zero_state_cotangent(doriginal) ||
                 (dprob = ChainRulesCore.Tangent{typeof(sol.prob)}(; u0 = doriginal))
         end
         dsol = _solution_cotangent(

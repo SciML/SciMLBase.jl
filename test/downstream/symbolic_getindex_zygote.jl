@@ -1200,7 +1200,10 @@ end
     )
     u0 = (2.0, 9.0)
     prob = ODEProblem(ODEFunction((u, p, t) -> u; sys), u0, (0.0, 1.0), [7.0])
-    loss(s) = sum((2.0, 3.0) .* SymbolicIndexingInterface.state_values(s, 2))
+    function loss(s)
+        x, y = SymbolicIndexingInterface.state_values(s, 2)
+        return 2.0 * x + 3.0 * y
+    end
 
     @testset "save_idxs = $selection" for selection in ([:d], Int[])
         idxs, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, selection)
@@ -1232,6 +1235,47 @@ end
             zg = Zygote.withgradient(s -> loss(s) + sum(SymbolicIndexingInterface.state_values(s, 1)), sol)
             @test zg.val == 42.0
             @test zg.grad[1].prob.u0 === (3.0, 4.0)
+            @test zg.grad[1].u == [Float64[], Float64[]]
+        end
+    end
+end
+
+@testset "Direct state_values cotangents with keyed tuple states" begin
+    sys = SymbolCache(
+        [:x, :y], [:d], :t;
+        timeseries_parameters = Dict(:d => SymbolicIndexingInterface.ParameterTimeseriesIndex(1, 1)),
+    )
+    u0 = (Dict(:x => 2.0, :y => 9.0), 11.0)
+    prob = ODEProblem(ODEFunction((u, p, t) -> u; sys), u0, (0.0, 1.0), [7.0])
+    function loss(s)
+        state, scalar = SymbolicIndexingInterface.state_values(s, 2)
+        return 2.0 * state[:x] + 3.0 * scalar
+    end
+
+    @testset "save_idxs = $selection" for selection in ([:d], Int[])
+        idxs, ss = SciMLBase.get_save_idxs_and_saved_subsystem(prob, selection)
+        @test isempty(idxs)
+        sol = SciMLBase.build_solution(
+            prob, nothing, [0.0, 1.0], [Float64[], Float64[]]; saved_subsystem = ss,
+        )
+        @testset "Direct rule" begin
+            value, back = ChainRulesCore.rrule(SymbolicIndexingInterface.state_values, sol, 2)
+            @test value == u0
+            for (seed, scalar) in ((Dict(:x => 2.0), 3.0), (Dict(:x => 0.0), 0.0))
+                _, g, _ = back((seed, scalar))
+                @test g.u == [Float64[], Float64[]]
+                if iszero(scalar)
+                    @test g isa AbstractArray
+                else
+                    @test g.prob.u0[1] == seed
+                    @test g.prob.u0[2] === scalar
+                end
+            end
+        end
+        @testset "Zygote" begin
+            zg = Zygote.withgradient(loss, sol)
+            @test zg.val == 37.0
+            @test zg.grad[1].prob.u0 == (Dict(:x => 2.0), 3.0)
             @test zg.grad[1].u == [Float64[], Float64[]]
         end
     end
