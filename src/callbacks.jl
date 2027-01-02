@@ -49,7 +49,8 @@ ContinuousCallback(
     save_positions = (true, true),
     interp_points = 10,
     abstol = 10eps(), reltol = 0, repeat_nudge = 1 // 100,
-    initializealg = nothing, maybe_discontinuity = true
+    initializealg = nothing, maybe_discontinuity = true,
+    sign_at_zero = nothing
 )
 ```
 
@@ -64,7 +65,8 @@ ContinuousCallback(
     affect_neg! = affect!,
     interp_points = 10,
     abstol = 10eps(), reltol = 0, repeat_nudge = 1 // 100,
-    initializealg = nothing, maybe_discontinuity = true
+    initializealg = nothing, maybe_discontinuity = true,
+    sign_at_zero = nothing
 )
 ```
 
@@ -120,7 +122,8 @@ Contains a single callback whose `condition` is a continuous function. The callb
     and the new starting condition is less than the tolerance from its value at the root,
     then the next testing point will be nudged to avoid repeats. If the callback does not
     mutate the integrator in a way that affect the condition, this can be safely set to `0.0`.
-    `reltol` is deprecated.
+    With a `sign_at_zero` function, `abstol` is also the band around zero where that function
+    gives the side of the surface. `reltol` is deprecated.
   - `repeat_nudge = 1//100`: This is used to set the next testing point after a
     previously found zero. Defaults to `1//100`, which means after a callback, the next
     sign check will take place at `t + dt*1//100` instead of at `t` to avoid repeats.
@@ -130,6 +133,23 @@ Contains a single callback whose `condition` is a continuous function. The callb
   - `maybe_discontinuity = true`: Declares whether the condition time could have a discontinuity
     or the `affect!` could introduce a discontinuity. Defaults to `true`. This is only used if
     discontinuity detection is enabled in the controller (i.e. `discontinuity_handling = true`).
+  - `sign_at_zero = nothing`: A function `sign_at_zero(u, t, integrator)`, with the same
+    arguments as `condition`, that returns `1`, `-1` or `0`. It gives the side of the surface
+    the state is on when the sign of `condition` cannot tell: when `condition` is within
+    `abstol` of `0` at a point where event detection checks its sign (the start and end of a
+    step, and the interpolation points), and at the start of the step after this callback fired,
+    if the condition is still within `abstol` of its value at the event (where `repeat_nudge`
+    would otherwise apply). The root search does not use this band: it finds the time where
+    `condition` crosses zero, or leaves an exact zero. A returned `-1` counts the state as below
+    the surface, so that a later move to positive is an upcrossing that calls `affect!`; a
+    returned `1` counts it as above, so that a later move to negative calls `affect_neg!`. If it
+    returns `1` or `-1` after an event, `repeat_nudge` is not used for that step. A returned
+    `0`, or the default `nothing`, keeps the default behaviour: the plain sign of `condition`
+    applies, so an exact zero has no side, and a crossing that starts from exactly `0` is not
+    detected. Set `abstol` smaller than the smallest value of `condition` that must count as off
+    the surface. After the `affect!`, the function must return the side the state is on after
+    the affect, or the event fires again at the same time. `u` is the same value that
+    `condition` receives (it respects `idxs`).
 
 !!! warning
 
@@ -153,7 +173,7 @@ Contains a single callback whose `condition` is a continuous function. The callb
   the discrete parameter partitions listed in `saved_clock_partitions` when
   `save_positions[2]` is true.
 """
-struct ContinuousCallback{F1, F2, F3, F4, F5, T, T2, T3, T4, I, R, SCP} <:
+struct ContinuousCallback{F1, F2, F3, F4, F5, T, T2, T3, T4, I, R, SCP, SAZ} <:
     AbstractContinuousCallback
     condition::F1
     affect!::F2
@@ -172,25 +192,26 @@ struct ContinuousCallback{F1, F2, F3, F4, F5, T, T2, T3, T4, I, R, SCP} <:
     saved_clock_partitions::SCP
     maybe_discontinuity::Bool
     initialize_save_discretes::Bool
+    sign_at_zero::SAZ
     function ContinuousCallback(
             condition::F1, affect!::F2, affect_neg!::F3,
             initialize::F4, finalize::F5, idxs::I, rootfind,
             interp_points, save_positions, dtrelax::R, abstol::T,
             reltol::T2, repeat_nudge::T3, initializealg::T4 = nothing,
             saved_clock_partitions::SCP = (), maybe_discontinuity::Bool = true,
-            initialize_save_discretes::Bool = true
+            initialize_save_discretes::Bool = true, sign_at_zero::SAZ = nothing
         ) where {
-            F1, F2, F3, F4, F5, T, T2, T3, T4, I, R, SCP,
+            F1, F2, F3, F4, F5, T, T2, T3, T4, I, R, SCP, SAZ,
         }
         _condition = prepare_function(condition)
-        return new{typeof(_condition), F2, F3, F4, F5, T, T2, T3, T4, I, R, SCP}(
+        return new{typeof(_condition), F2, F3, F4, F5, T, T2, T3, T4, I, R, SCP, SAZ}(
             _condition,
             affect!, affect_neg!,
             initialize, finalize, idxs, rootfind,
             interp_points,
             BitArray(collect(save_positions)),
             dtrelax, abstol, reltol, repeat_nudge, initializealg, saved_clock_partitions,
-            maybe_discontinuity, initialize_save_discretes
+            maybe_discontinuity, initialize_save_discretes, sign_at_zero
         )
     end
 end
@@ -210,6 +231,7 @@ function ContinuousCallback(
         saved_clock_partitions = (),
         maybe_discontinuity = true,
         initialize_save_discretes = true,
+        sign_at_zero = nothing,
     )
     return ContinuousCallback(
         condition, affect!, affect_neg!, initialize, finalize,
@@ -217,7 +239,7 @@ function ContinuousCallback(
         rootfind, interp_points,
         save_positions,
         dtrelax, abstol, reltol, repeat_nudge, initializealg, saved_clock_partitions,
-        maybe_discontinuity, initialize_save_discretes
+        maybe_discontinuity, initialize_save_discretes, sign_at_zero
     )
 end
 
@@ -235,13 +257,14 @@ function ContinuousCallback(
         initializealg = nothing, saved_clock_partitions = (),
         maybe_discontinuity = true,
         initialize_save_discretes = true,
+        sign_at_zero = nothing,
     )
     return ContinuousCallback(
         condition, affect!, affect_neg!, initialize, finalize, idxs,
         rootfind, interp_points,
         collect(save_positions),
         dtrelax, abstol, reltol, repeat_nudge, initializealg, saved_clock_partitions,
-        maybe_discontinuity, initialize_save_discretes
+        maybe_discontinuity, initialize_save_discretes, sign_at_zero
     )
 end
 
@@ -256,7 +279,8 @@ VectorContinuousCallback(
     save_positions = (true, true),
     interp_points = 10,
     abstol = 10eps(), reltol = 0, repeat_nudge = 1 // 100,
-    initializealg = nothing, maybe_discontinuity = true
+    initializealg = nothing, maybe_discontinuity = true,
+    sign_at_zero = nothing
 )
 ```
 
@@ -276,6 +300,12 @@ for applying the appropriate effect for that event.
   - `affect!`: This is a function `affect!(integrator, event_index)` which lets you modify `integrator` and it tells you about
     which event occurred using `event_idx` i.e. gives you index `i` for which `out[i]` came out to be zero.
   - `len`: Number of callbacks chained. This is compulsory to be specified.
+  - `sign_at_zero = nothing`: A function `sign_at_zero(u, t, integrator, event_index)` that
+    returns `1`, `-1` or `0` for the event `event_index`. Unlike `condition`, it is not in
+    place: it is called for one entry of `out` at a time, and returns the sign for that entry.
+    It has the same meaning as in [`ContinuousCallback`](@ref). A returned `-1` gives a `+1`
+    entry in the event mask passed to `affect!` if the condition then moves to positive, and a
+    returned `1` gives a `-1` entry if it moves to negative.
 
 Rest of the arguments have the same meaning as in [`ContinuousCallback`](@ref).
 
@@ -287,7 +317,7 @@ Rest of the arguments have the same meaning as in [`ContinuousCallback`](@ref).
   the discrete parameter partitions listed in `saved_clock_partitions` when
   `save_positions[2]` is true.
 """
-struct VectorContinuousCallback{F1, F2, F4, F5, T, T2, T3, T4, I, R, SCP} <:
+struct VectorContinuousCallback{F1, F2, F4, F5, T, T2, T3, T4, I, R, SCP, SAZ} <:
     AbstractContinuousCallback
     condition::F1
     affect!::F2
@@ -306,6 +336,7 @@ struct VectorContinuousCallback{F1, F2, F4, F5, T, T2, T3, T4, I, R, SCP} <:
     saved_clock_partitions::SCP
     maybe_discontinuity::Bool
     initialize_save_discretes::Bool
+    sign_at_zero::SAZ
     function VectorContinuousCallback(
             condition::F1, affect!::F2, len::Int,
             initialize::F4, finalize::F5, idxs::I, rootfind,
@@ -314,13 +345,14 @@ struct VectorContinuousCallback{F1, F2, F4, F5, T, T2, T3, T4, I, R, SCP} <:
             initializealg::T4 = nothing,
             saved_clock_partitions::SCP = (),
             maybe_discontinuity::Bool = true,
-            initialize_save_discretes = true
+            initialize_save_discretes = true,
+            sign_at_zero::SAZ = nothing
         ) where {
             F1, F2, F4, F5, T, T2,
-            T3, T4, I, R, SCP,
+            T3, T4, I, R, SCP, SAZ,
         }
         _condition = prepare_function(condition)
-        return new{typeof(_condition), F2, F4, F5, T, T2, T3, T4, I, R, SCP}(
+        return new{typeof(_condition), F2, F4, F5, T, T2, T3, T4, I, R, SCP, SAZ}(
             _condition,
             affect!, len,
             initialize, finalize, idxs, rootfind,
@@ -329,7 +361,8 @@ struct VectorContinuousCallback{F1, F2, F4, F5, T, T2, T3, T4, I, R, SCP} <:
             dtrelax, abstol, reltol, repeat_nudge, initializealg,
             saved_clock_partitions,
             maybe_discontinuity,
-            initialize_save_discretes
+            initialize_save_discretes,
+            sign_at_zero
         )
     end
 end
@@ -346,7 +379,8 @@ function VectorContinuousCallback(
         abstol = 10eps(), reltol = 0, repeat_nudge = 1 // 100,
         initializealg = nothing, saved_clock_partitions = (),
         maybe_discontinuity = true,
-        initialize_save_discretes = true
+        initialize_save_discretes = true,
+        sign_at_zero = nothing
     )
     return VectorContinuousCallback(
         condition, affect!, len, initialize, finalize,
@@ -354,7 +388,7 @@ function VectorContinuousCallback(
         rootfind, interp_points,
         collect(save_positions),
         dtrelax, abstol, reltol, repeat_nudge, initializealg, saved_clock_partitions,
-        maybe_discontinuity, initialize_save_discretes
+        maybe_discontinuity, initialize_save_discretes, sign_at_zero
     )
 end
 
