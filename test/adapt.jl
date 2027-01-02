@@ -26,6 +26,10 @@ resplat(kwargs) = splatted(; kwargs...)
     kw = prob.kwargs
     @test kw isa Base.Pairs
     @test kw == pairs(nt)
+    if isbits(pairs(nt))
+        # Loading SciMLBase should not invalidate Base's native keyword-pair lookup.
+        @test all(m -> m.module !== SciMLBase, methods(keys, Tuple{Base.Pairs{Symbol}}))
+    end
     @test length(kw) == 2
     @test axes(kw) == axes(pairs(nt))
     @test keys(kw) == (:abstol, :maxiters)
