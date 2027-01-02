@@ -207,15 +207,6 @@ function ChainRulesCore.rrule(
     reconstructs = ss !== nothing && ss.state_map isa AbstractDict
     original = reconstructs ? state_values(sol.prob) : nothing
     saved_positions = reconstructs ? Set(SciMLBase.get_saved_state_idxs(ss)) : nothing
-    uses_original_state = if !reconstructs || original === nothing
-        false
-    elseif original isa Number
-        !(1 in saved_positions)
-    elseif original isa AbstractArray
-        any(pos -> !(pos in saved_positions), LinearIndices(original))
-    else
-        true
-    end
     function saved_state_values_pullback(Δ)
         Δ = ChainRulesCore.unthunk(Δ)
         dsaved = if reconstructs
@@ -225,7 +216,7 @@ function ChainRulesCore.rrule(
         end
         du = map(k -> k == slot ? dsaved : zero(sol.u[k]), eachindex(sol.u))
         dprob = NoTangent()
-        if uses_original_state && !_is_zero_cotangent(Δ)
+        if reconstructs && original !== nothing && !_is_zero_cotangent(Δ)
             doriginal = if original isa Number
                 1 in saved_positions ? zero(original) : Δ
             else
@@ -235,7 +226,9 @@ function ChainRulesCore.rrule(
                 end
                 ChainRulesCore.ProjectTo(original)(reshape(raw, size(original)))
             end
-            dprob = ChainRulesCore.Tangent{typeof(sol.prob)}(; u0 = doriginal)
+            # Reads of saved states alone keep the gradient array-shaped
+            all(iszero, doriginal) ||
+                (dprob = ChainRulesCore.Tangent{typeof(sol.prob)}(; u0 = doriginal))
         end
         dsol = _solution_cotangent(
             sol, ChainRulesCore.Tangent{typeof(sol)}(; u = du, prob = dprob)

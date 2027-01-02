@@ -1157,8 +1157,14 @@ end
     @test gx.u == [[0.0], [1.0]]
     @test gx.prob.u0 == [0.0, 1.0]
 
-    # Saved variables never read `u0`, so these gradients stay array-shaped
-    for loss in (s -> s[:x, 1] + s[:x, 2], s -> s[:x, 1] + s[1, 2])
+    # Reads of saved states alone leave `u0` out, so the gradient stays array-shaped
+    for loss in (
+            s -> s[:x, 1] + s[:x, 2],
+            s -> s[:x, 1] + s[1, 2],
+            s -> sum(s[[:x], 1]) + s[:x, 2],
+            s -> s[(:x,), 1][1] + s[1, 2],
+            s -> SymbolicIndexingInterface.state_values(s, 1)[1] + s[:x, 2],
+        )
         zs = Zygote.withgradient(loss, sol_x)
         gs = zs.grad[1]
         @test zs.val == 7.0
