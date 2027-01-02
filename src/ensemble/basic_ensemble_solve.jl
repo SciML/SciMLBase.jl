@@ -507,16 +507,29 @@ function solve_batch(
 end
 
 function responsible_map(f, II...)
-    batch_data = Vector{
-        Core.Compiler.return_type(
-            f, Tuple{ntuple(i -> typeof(II[i][1]), Val(length(II)))...}
-        ),
-    }(
-        undef,
-        length(II[1])
+    n = length(II[1])
+    T = Core.Compiler.return_type(
+        f, Tuple{ntuple(i -> typeof(II[i][1]), Val(length(II)))...}
     )
+    if Core.Compiler.return_type(
+            f, Tuple{ntuple(i -> eltype(II[i]), Val(length(II)))...}
+        ) <: T
+        return _responsible_map_typed!(Vector{T}(undef, n), f, II)
+    end
+    return map(i -> f(ntuple(j -> II[j][i], Val(length(II)))...), 1:n)
+end
+
+function _responsible_map_typed!(batch_data::Vector, f, II::Tuple{Any})
+    I = II[1]
+    for i in 1:length(I)
+        batch_data[i] = f(I[i])
+    end
+    return batch_data
+end
+
+function _responsible_map_typed!(batch_data::Vector, f, II)
     for i in 1:length(II[1])
-        batch_data[i] = f(ntuple(ii -> II[ii][i], Val(length(II)))...)
+        batch_data[i] = f(ntuple(j -> II[j][i], Val(length(II)))...)
     end
     return batch_data
 end
@@ -579,13 +592,16 @@ end
 end
 
 function tmap(f, args...)
-    batch_data = Vector{
-        Core.Compiler.return_type(f, Tuple{typeof.(getindex.(args, 1))...}),
-    }(
-        undef,
-        length(args[1])
-    )
-    Threads.@threads for i in 1:length(args[1])
+    n = length(args[1])
+    T = Core.Compiler.return_type(f, Tuple{typeof.(getindex.(args, 1))...})
+    if Core.Compiler.return_type(f, Tuple{map(eltype, args)...}) <: T
+        return _tmap!(Vector{T}(undef, n), f, args)
+    end
+    return tighten_container_eltype(_tmap!(Vector{Any}(undef, n), f, args))
+end
+
+function _tmap!(batch_data, f, args)
+    Threads.@threads for i in 1:length(batch_data)
         store_batch_result!(batch_data, f(getindex.(args, i)...), i)
     end
     return batch_data

@@ -298,3 +298,18 @@ end
         x -> sum(wrapped(p0, md)(0.5, Scaled(x[1], x[2:3]))), ENZYME, [0.5, 0.3, 0.4]
     )
 end
+
+@testset "Mooncake, DAEProblem parameter read with plain residuals" begin
+    oop_loss(x) = DAEProblem(
+        (du, u, p, t) -> du .+ u, [-1.0], [1.0], (0.0, 1.0), only(x)
+    ).p
+    iip_loss(x) = DAEProblem(
+        (res, du, u, p, t) -> (res .= du .+ u; nothing),
+        [-1.0], [1.0], (0.0, 1.0), only(x)
+    ).p
+    for loss in (oop_loss, iip_loss)
+        val, grad = DifferentiationInterface.value_and_gradient(loss, MOONCAKE, [2.0])
+        @test val == 2.0
+        @test grad ≈ [1.0]
+    end
+end
