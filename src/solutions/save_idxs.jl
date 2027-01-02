@@ -145,8 +145,8 @@ Solver-author contract:
 """
 struct SavedSubsystem{V, T, M, I, P, Q, C}
     """
-    `Dict` mapping indexes of saved variables in the parent system to corresponding
-    indexes in the saved continuous timeseries.
+    Mapping from original state indexes to saved positions. An index that
+    appears more than once maps to its last saved position.
     """
     state_map::V
     """
@@ -178,6 +178,17 @@ struct SavedSubsystem{V, T, M, I, P, Q, C}
     partition.
     """
     partition_count::C
+    """
+    Ordered integer state selection when repetitions prevent reconstructing
+    the complete order from `state_map`. Otherwise `nothing`.
+    """
+    repeated_state_idxs::Union{Nothing, Vector{Int}}
+end
+
+# Preserve the seven-argument constructors for existing solver adapters.
+SavedSubsystem(v, t, m, i, p, q, c) = SavedSubsystem(v, t, m, i, p, q, c, nothing)
+function SavedSubsystem{V, T, M, I, P, Q, C}(v, t, m, i, p, q, c) where {V, T, M, I, P, Q, C}
+    return SavedSubsystem{V, T, M, I, P, Q, C}(v, t, m, i, p, q, c, nothing)
 end
 
 SavedSubsystem(indp, pobj, ::Nothing) = nothing
@@ -198,8 +209,15 @@ function SavedSubsystem(indp, pobj, saved_idxs::Union{AbstractArray, Tuple})
     end
     if eltype(saved_idxs) == Int
         state_map = Dict{Int, Int}(v => k for (k, v) in enumerate(saved_idxs))
+        # Materialize as a plain `Vector{Int}` because `vec(collect(Int, ...))`
+        # preserves `SizedVector` for static array selectors.
+        repeated = if length(state_map) == length(saved_idxs)
+            nothing
+        else
+            copyto!(Vector{Int}(undef, length(saved_idxs)), saved_idxs)
+        end
         return SavedSubsystem(
-            state_map, nothing, nothing, nothing, nothing, nothing, nothing
+            state_map, nothing, nothing, nothing, nothing, nothing, nothing, repeated
         )
     end
 
@@ -343,6 +361,9 @@ helper to translate symbolic `save_idxs` into the integer state indexes passed
 to low-level save machinery.
 """
 function get_saved_state_idxs(ss::SavedSubsystem)
+    if ss.repeated_state_idxs !== nothing
+        return copy(ss.repeated_state_idxs)
+    end
     idxs = Vector{valtype(ss.state_map)}(undef, length(ss.state_map))
     for (k, v) in ss.state_map
         idxs[v] = k

@@ -620,6 +620,77 @@ end
     end
 end
 
+@testset "Repeated integer selectors in SavedSubsystem" begin
+    sys = SymbolCache([:x, :y], [], :t)
+    f = ODEFunction((u, p, t) -> u; sys)
+    prob = ODEProblem(f, [1.0, 9.0], (0.0, 1.0))
+
+    cases = (
+        ([2, 1, 2], [2, 1, 2], true),
+        ([2 1; 2 1], [2, 2, 1, 1], true),
+        ((2, 1, 2), [2, 1, 2], false),
+        (SVector(2, 1, 2), [2, 1, 2], true),
+        (MVector(2, 1, 2), [2, 1, 2], true),
+        (SMatrix{2, 2}(2, 1, 2, 1), [2, 1, 2, 1], true),
+        (SizedVector{3}([2, 1, 2]), [2, 1, 2], true),
+    )
+
+    for (selector, expected, use_helper) in cases
+        ss = if use_helper
+            idxs, ss_helper = @inferred SciMLBase.get_save_idxs_and_saved_subsystem(
+                prob, selector
+            )
+            @test idxs == expected
+            @test idxs isa Vector{Int}
+            ss_helper
+        else
+            SciMLBase.SavedSubsystem(prob, prob.p, selector)
+        end
+        @test ss.repeated_state_idxs isa Vector{Int}
+        @test ss.repeated_state_idxs == expected
+        @test ss.state_map == Dict(v => k for (k, v) in enumerate(expected))
+        recovered = SciMLBase.get_saved_state_idxs(ss)
+        @test recovered == expected
+        @test recovered isa Vector{Int}
+        empty!(recovered)
+        @test SciMLBase.get_saved_state_idxs(ss) == expected
+
+        saved_u = selector isa AbstractMatrix ? prob.u0[selector] : prob.u0[expected]
+        sol = SciMLBase.build_solution(
+            prob, nothing, [0.0], [saved_u]; saved_subsystem = ss
+        )
+        @test SymbolicIndexingInterface.state_values(sol, 1) == prob.u0
+        @test sol[:x, 1] == 1.0
+        @test sol[:y, 1] == 9.0
+    end
+
+    # Distinct static selections stay on the state_map-only path.
+    idxs_unique, ss_unique = SciMLBase.get_save_idxs_and_saved_subsystem(
+        prob, SVector(2, 1)
+    )
+    @test idxs_unique == [2, 1]
+    @test ss_unique.repeated_state_idxs === nothing
+
+    # Static saved payloads also reconstruct through state_values.
+    idxs_sv, ss_sv = SciMLBase.get_save_idxs_and_saved_subsystem(prob, SVector(2, 1, 2))
+    sol_sv = SciMLBase.build_solution(
+        prob, nothing, [0.0], [prob.u0[SVector(2, 1, 2)]]; saved_subsystem = ss_sv
+    )
+    @test idxs_sv == [2, 1, 2]
+    @test SymbolicIndexingInterface.state_values(sol_sv, 1) == prob.u0
+
+    # Seven-argument constructors remain compatible for existing solver adapters.
+    d = Dict(2 => 1)
+    ss_untyped = SciMLBase.SavedSubsystem(
+        d, nothing, nothing, nothing, nothing, nothing, nothing
+    )
+    ss_typed = SciMLBase.SavedSubsystem{
+        Dict{Int, Int}, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing,
+    }(d, nothing, nothing, nothing, nothing, nothing, nothing)
+    @test ss_untyped.repeated_state_idxs === nothing
+    @test ss_typed.repeated_state_idxs === nothing
+end
+
 @testset "SavedStateView exposes originating solution via symbolic_container" begin
     seen_sols = Any[]
     function obs(::Expr, u, p, t)
