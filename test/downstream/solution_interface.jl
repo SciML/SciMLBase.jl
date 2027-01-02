@@ -33,7 +33,6 @@ using Plots: Plots, plot
     @test_throws Exception sol[population_model.a]
     @test_throws Exception sol[:a]
 
-    Plots.unicodeplots()
     f = ODEFunction((u, p, t) -> -u, analytic = (u0, p, t) -> u0 * exp(-t))
 
     # scalar
