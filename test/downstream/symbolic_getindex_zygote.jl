@@ -1044,6 +1044,79 @@ end
     @test zg.grad[1].u == [[0.0, 0.0], [0.0, 1.0]]
 end
 
+@testset "Saved storage pullbacks preserve empty and populated series" begin
+    @testset "state type = $(typeof(u0))" for (u0, sample, weight) in (
+            (2.0, 5.0, 1.0), ([2.0, 9.0], [5.0, 4.0], [1.0, 2.0]),
+        )
+        prob = ODEProblem((u, p, t) -> u, u0, (0.0, 1.0))
+        empty_series = typeof(sample)[]
+        sol_empty = SciMLBase.build_solution(prob, nothing, Float64[], empty_series; dense = false)
+        u, back = Zygote.pullback(s -> s.u, sol_empty)
+        @test u === empty_series
+        dense_empty = Array{Float64}(undef, size(sample)..., 0)
+        @testset "seed type = $(typeof(seed))" for seed in (copy(u), Any[], dense_empty)
+            g = only(back(seed))
+            @test isempty(g.u)
+            @test eltype(g.u) === eltype(u)
+            @test eltype(g) === eltype(sol_empty)
+            @test ndims(g) == ndims(sol_empty)
+            @test size(g) == size(sol_empty)
+        end
+        @test only(back(ChainRulesCore.ZeroTangent())).u isa ChainRulesCore.AbstractZero
+        _, back_pair = Zygote.pullback(s -> (s.u, s.u), sol_empty)
+        merged = only(back_pair((Any[], dense_empty)))
+        @test merged.u == u
+        @test eltype(merged.u) === eltype(u)
+        @test size(merged) == size(sol_empty)
+
+        sol = SciMLBase.build_solution(prob, nothing, [0.0], [sample])
+        _, back = Zygote.pullback(s -> s.u, sol)
+        @test only(back([weight])).u == [weight]
+        @test only(back(reshape(collect(weight), size(sample)..., 1))).u == [weight]
+        @test only(back([zero(sample)])).u == [zero(sample)]
+        @test only(back([nothing])).u == [zero(sample)]
+    end
+end
+
+mutable struct StorageAdjointParameters
+    next::Union{Nothing, StorageAdjointParameters}
+    rate::Float64
+end
+
+@testset "Saved storage pullbacks leave unused problem data alone" begin
+    ts = [0.0, 1.0]
+    states = [[2.0, 9.0], [5.0, 4.0]]
+    loss(s) = sum(s.u[2])
+    @testset "cyclic parameters = $cyclic" for cyclic in (false, true)
+        p = StorageAdjointParameters(nothing, 1.0)
+        cyclic && (p.next = p)
+        prob = ODEProblem((u, p, t) -> p.rate * u, [2.0, 9.0], (0.0, 1.0), p)
+        sol = SciMLBase.build_solution(prob, nothing, ts, states)
+        zg = Zygote.withgradient(loss, sol)
+        @test zg.val == 9.0
+        @test zg.grad[1].u == [[0.0, 0.0], [1.0, 1.0]]
+        @test zg.grad[1].prob.p isa ChainRulesCore.AbstractZero
+        @test zg.grad[1].prob.u0 isa ChainRulesCore.AbstractZero
+    end
+
+    bytes = map((1, 100_000)) do n
+        prob = ODEProblem((u, p, t) -> u, [2.0, 9.0], (0.0, 1.0), zeros(n))
+        sol = SciMLBase.build_solution(prob, nothing, ts, states)
+        _, back = Zygote.pullback(loss, sol)
+        @test only(back(1.0)).u == [[0.0, 0.0], [1.0, 1.0]]
+        @allocated back(1.0)
+    end
+    @test bytes[2] <= bytes[1] + 4096
+
+    prob = ODEProblem((u, p, t) -> u, [2.0, 9.0], (0.0, 1.0), [7.0])
+    sol = SciMLBase.build_solution(prob, nothing, ts, states)
+    zg = Zygote.withgradient(s -> loss(s) + s.prob.p[1] + s.prob.u0[1], sol)
+    @test zg.val == 18.0
+    @test zg.grad[1].u == [[0.0, 0.0], [1.0, 1.0]]
+    @test zg.grad[1].prob.p == [1.0]
+    @test zg.grad[1].prob.u0 == [1.0, 0.0]
+end
+
 @testset "State-only cotangents accumulate to array-shaped solutions" begin
     fn = ODEFunction(
         (u, p, t) -> [0.0, 0.0]; sys = _ResolvedObsSys(),

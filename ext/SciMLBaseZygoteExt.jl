@@ -20,38 +20,40 @@ using RecursiveArrayTools: RecursiveArrayTools, recursivecopy, recursivefill!
 # combine the two shapes, and its array fallback drops the problem fields.
 _is_zero_cotangent(x) = x === nothing || x isa ChainRulesCore.AbstractZero
 
-function _state_series_cotangent(x, template)
+function _state_series_cotangent(x, template::ODESolution)
+    x = ChainRulesCore.unthunk(x)
     x = x isa RecursiveArrayTools.AbstractVectorOfArray ? x.u : x
-    if x isa AbstractArray{<:Number} && template isa AbstractVector{<:AbstractArray} &&
-            ndims(x) == ndims(first(template)) + 1 && size(x, ndims(x)) == length(template)
-        return map(copy, eachslice(x; dims = ndims(x)))
+    u = template.u
+    if x isa AbstractArray{<:Number} && u isa AbstractVector{<:AbstractArray} &&
+            ndims(x) == ndims(template) && size(x, ndims(x)) == length(u)
+        return isempty(u) ? empty(u) : map(copy, eachslice(x; dims = ndims(x)))
     end
-    return x
+    return x isa AbstractVector && isempty(x) && isempty(u) ? empty(u) : x
 end
 
 function _materialize_state_series(x, template)
-    x = ChainRulesCore.unthunk(x)
     x = _state_series_cotangent(x, template)
-    if x isa AbstractVector && template isa AbstractVector && length(x) == length(template)
-        return map(eachindex(template)) do k
+    u = template.u
+    if _is_zero_cotangent(x)
+        return isempty(u) ? empty(u) : map(zero, u)
+    elseif x isa AbstractVector && u isa AbstractVector && length(x) == length(u) && !isempty(u)
+        return map(eachindex(u)) do k
             δ = x[k]
-            _is_zero_cotangent(δ) ? zero(template[k]) : δ
+            _is_zero_cotangent(δ) ? zero(u[k]) : δ
         end
     end
     return x
 end
 
-function _solution_cotangent_container(
-        template, u, p, u0 = ChainRulesCore.zero_tangent(template.prob.u0)
-    )
-    u = _materialize_state_series(u, template.u)
-    T = eltype(first(u))
-    N = ndims(first(u)) + 1
+function _solution_cotangent_container(template::ODESolution{T, N}, u) where {T, N}
+    u = _materialize_state_series(u, template)
+    cotangent_T, cotangent_N = isempty(u) ? (T, N) : (eltype(first(u)), ndims(first(u)) + 1)
+    absent = ChainRulesCore.ZeroTangent()
     # These are tangents, not primal problem replacements. Set them structurally:
     # `remake` validates problem data and rejects structured tangents.
-    return ODESolution{T, N}(
+    return ODESolution{cotangent_T, cotangent_N}(
         u, nothing, nothing, template.t, template.k, nothing,
-        ConstructionBase.setproperties(template.prob; p = p, u0 = u0), template.alg,
+        ConstructionBase.setproperties(template.prob; p = absent, u0 = absent), template.alg,
         template.interp, template.dense, 0, template.stats, template.alg_choice,
         template.retcode, nothing, nothing, nothing
     )
@@ -77,10 +79,9 @@ function _is_state_only(x)
 end
 
 function _accum_state_only(sol::ODESolution, du)
-    u = Zygote.accum(sol.u, _state_series_cotangent(du, sol.u))
-    return _solution_cotangent_container(
-        sol, u, ChainRulesCore.ZeroTangent(), ChainRulesCore.ZeroTangent()
-    )
+    du = _state_series_cotangent(du, sol)
+    u = _is_zero_cotangent(du) ? sol.u : Zygote.accum(sol.u, du)
+    return _solution_cotangent_container(sol, u)
 end
 
 function _merge_structural_solution_cotangent(x, sol::ODESolution)
@@ -148,11 +149,7 @@ end
 
 @adjoint function literal_getproperty(sol::ODESolution, ::Val{:u})
     function ode_solution_u_adjoint(Δ)
-        Δ = ChainRulesCore.unthunk(Δ)
-        u = getfield(sol, :u)
-        du = _is_zero_cotangent(Δ) ? map(zero, u) : _state_series_cotangent(Δ, u)
-        dp = ChainRulesCore.zero_tangent(parameter_values(sol))
-        return (_solution_cotangent_container(sol, du, dp),)
+        return (_solution_cotangent_container(sol, Δ),)
     end
     return getfield(sol, :u), ode_solution_u_adjoint
 end
@@ -266,9 +263,7 @@ end
             # parameters in `prob.p`. Make the absent parameter contribution
             # explicit so accumulation with structural parameter tangents does
             # not mistake the primal values for a cotangent.
-            VA = _solution_cotangent_container(
-                VA, VA.u, ChainRulesCore.zero_tangent(parameter_values(VA))
-            )
+            VA = _solution_cotangent_container(VA, VA.u)
             (VA, nothing)
         end
     end
