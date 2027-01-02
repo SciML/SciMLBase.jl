@@ -901,6 +901,7 @@ if isdefined(Base, :ispublic)
                 :get_saved_subsystem,
                 :SavedSubsystem,
                 :get_saved_state_idxs,
+                :saved_slot,
                 :SavedSubsystemWithFallback,
                 :get_save_idxs_and_saved_subsystem,
                 :create_parameter_timeseries_collection,
